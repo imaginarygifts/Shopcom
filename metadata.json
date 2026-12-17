@@ -1,0 +1,6 @@
+{
+  "name": "ShopCom — Website & Commerce SaaS Platform",
+  "description": "ShopCom (shopcom.in) builds e-commerce, landing, booking, and portfolio websites with client milestone tracking, accounting, managed wallet, and single-server multi-tenant hosting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
