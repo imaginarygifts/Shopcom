@@ -145,30 +145,33 @@ export const AdminInfrastructurePage: React.FC<AdminInfrastructurePageProps> = (
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3 text-xs">
           <div className="rounded-lg border border-slate-200 p-4 space-y-2">
-            <p className="font-semibold text-slate-900">01. Build & Start (Node Single Server)</p>
+            <p className="font-semibold text-slate-900">01. Cloudflare Worker & D1 Commands</p>
             <div className="space-y-1.5 font-mono text-[11px] text-slate-700">
               <div className="flex items-center justify-between bg-slate-50 px-2.5 py-1.5 rounded">
-                <span>Build: npm run build</span>
-                <button type="button" onClick={() => handleCopy('build', 'npm run build')} className="text-blue-700 cursor-pointer">
-                  {copiedKey === 'build' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>npx wrangler d1 migrations apply shopcom-db --remote</span>
+                <button type="button" onClick={() => handleCopy('d1', 'npx wrangler d1 migrations apply shopcom-db --remote')} className="text-blue-700 cursor-pointer shrink-0 ml-2">
+                  {copiedKey === 'd1' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 </button>
               </div>
               <div className="flex items-center justify-between bg-slate-50 px-2.5 py-1.5 rounded">
-                <span>Start: npm start</span>
-                <button type="button" onClick={() => handleCopy('start', 'npm start')} className="text-blue-700 cursor-pointer">
-                  {copiedKey === 'start' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>npm run build && npx wrangler deploy</span>
+                <button type="button" onClick={() => handleCopy('deploy', 'npm run build && npx wrangler deploy')} className="text-blue-700 cursor-pointer shrink-0 ml-2">
+                  {copiedKey === 'deploy' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 </button>
               </div>
-              <p className="text-slate-500 font-sans pt-1">Current app runs Express on 0.0.0.0:3000 with SQLite in .data/shopcom.db. With Node hosting + Cloudflare DNS/Tunnel, D1 is not required.</p>
+              <p className="text-slate-500 font-sans pt-1">
+                Entrypoint: <span className="font-mono">worker.ts</span> · Config: <span className="font-mono">wrangler.jsonc</span> · Schema: <span className="font-mono">migrations/0001_init.sql</span>. Local Node dev uses <span className="font-mono">.data/shopcom.db</span>.
+              </p>
             </div>
           </div>
 
           <div className="rounded-lg border border-slate-200 p-4 space-y-2">
-            <p className="font-semibold text-slate-900">02. Cloudflare Worker, D1, R2 & DNS</p>
+            <p className="font-semibold text-slate-900">02. Cloudflare Bindings & Wildcard DNS</p>
             <ul className="space-y-1 text-slate-600">
-              <li>DNS: <span className="font-mono text-slate-900">shopcom.in</span> & wildcard <span className="font-mono text-slate-900">*.shopcom.in</span> (SSL Full Strict)</li>
-              <li>Cloudflare Native Option: Create a <span className="font-semibold text-slate-900">Worker</span> (adapt Express routes), <span className="font-semibold text-slate-900">D1</span> database (<span className="font-mono">shopcom-db</span> binding <span className="font-mono">DB</span>), and <span className="font-semibold text-slate-900">R2</span> bucket (<span className="font-mono">shopcom-assets</span>) for product/portfolio images.</li>
-              <li>Admin Route: <span className="font-mono text-blue-700">/admin</span> (optionally guard with Cloudflare Zero Trust Access)</li>
+              <li>D1 Binding: <span className="font-mono text-slate-900">DB</span> → database <span className="font-mono text-slate-900">shopcom-db</span> (paste your D1 ID into <span className="font-mono">wrangler.jsonc</span>)</li>
+              <li>R2 Binding: <span className="font-mono text-slate-900">ASSETS</span> → bucket <span className="font-mono text-slate-900">shopcom-assets</span></li>
+              <li>Routes: <span className="font-mono text-slate-900">shopcom.in/*</span> &amp; <span className="font-mono text-slate-900">*.shopcom.in/*</span> (SSL Full Strict)</li>
+              <li>Admin Route: <span className="font-mono text-blue-700">/admin</span> (guard optionally with Cloudflare Zero Trust Access)</li>
             </ul>
           </div>
 

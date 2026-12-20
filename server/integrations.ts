@@ -1,36 +1,38 @@
 import { GoogleGenAI } from '@google/genai';
 import crypto from 'node:crypto';
+import type { RuntimeEnv } from './sql.ts';
 
-let cachedAi: GoogleGenAI | null = null;
+function resolveEnv(env?: RuntimeEnv): RuntimeEnv {
+  if (env) return env;
+  return typeof process !== 'undefined' ? (process.env as unknown as RuntimeEnv) : {};
+}
 
-function getGeminiClient(): GoogleGenAI | null {
-  const key = (process.env.GEMINI_API_KEY || '').trim();
+function getGeminiClient(env?: RuntimeEnv): GoogleGenAI | null {
+  const key = (resolveEnv(env).GEMINI_API_KEY || '').trim();
   if (!key || key === 'MY_GEMINI_API_KEY') return null;
-  if (!cachedAi) {
-    cachedAi = new GoogleGenAI({
-      apiKey: key,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-  }
-  return cachedAi;
+  return new GoogleGenAI({
+    apiKey: key,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
 }
 
-export function isGeminiConfigured(): boolean {
-  return getGeminiClient() !== null;
+export function isGeminiConfigured(env?: RuntimeEnv): boolean {
+  return getGeminiClient(env) !== null;
 }
 
-export function isRazorpayConfigured(): boolean {
-  return Boolean((process.env.RAZORPAY_KEY_ID || '').trim() && (process.env.RAZORPAY_KEY_SECRET || '').trim());
+export function isRazorpayConfigured(env?: RuntimeEnv): boolean {
+  const r = resolveEnv(env);
+  return Boolean((r.RAZORPAY_KEY_ID || '').trim() && (r.RAZORPAY_KEY_SECRET || '').trim());
 }
 
-export function isShiprocketConfigured(): boolean {
-  return Boolean((process.env.SHIPROCKET_EMAIL || '').trim() && (process.env.SHIPROCKET_PASSWORD || '').trim());
+export function isShiprocketConfigured(env?: RuntimeEnv): boolean {
+  const r = resolveEnv(env);
+  return Boolean((r.SHIPROCKET_EMAIL || '').trim() && (r.SHIPROCKET_PASSWORD || '').trim());
 }
 
-export function isWhatsappConfigured(): boolean {
-  return Boolean(
-    (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim() && (process.env.WHATSAPP_ACCESS_TOKEN || '').trim()
-  );
+export function isWhatsappConfigured(env?: RuntimeEnv): boolean {
+  const r = resolveEnv(env);
+  return Boolean((r.WHATSAPP_PHONE_NUMBER_ID || '').trim() && (r.WHATSAPP_ACCESS_TOKEN || '').trim());
 }
 
 export async function generateStoreCopyWithGemini(params: {
@@ -38,8 +40,9 @@ export async function generateStoreCopyWithGemini(params: {
   productName: string;
   category: string;
   tone?: string;
+  env?: RuntimeEnv;
 }): Promise<{ description: string; seoTitle: string; seoDescription: string }> {
-  const ai = getGeminiClient();
+  const ai = getGeminiClient(params.env);
   if (!ai) {
     throw new Error('Gemini API key is not configured on the server.');
   }
@@ -69,8 +72,11 @@ export async function generateStoreCopyWithGemini(params: {
   return JSON.parse(raw) as { description: string; seoTitle: string; seoDescription: string };
 }
 
-export async function generateOwnerInsightsWithGemini(summaryPayload: string): Promise<string> {
-  const ai = getGeminiClient();
+export async function generateOwnerInsightsWithGemini(
+  summaryPayload: string,
+  env?: RuntimeEnv
+): Promise<string> {
+  const ai = getGeminiClient(env);
   if (!ai) {
     throw new Error('Gemini API key is not configured on the server.');
   }
@@ -85,9 +91,14 @@ export async function generateOwnerInsightsWithGemini(summaryPayload: string): P
   return interaction.output_text?.trim() || 'No insights generated.';
 }
 
-export async function dispatchWhatsappOtpMessage(phone10: string, otpCode: string): Promise<{ deliveredLive: boolean }> {
-  const phoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
-  const token = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+export async function dispatchWhatsappOtpMessage(
+  phone10: string,
+  otpCode: string,
+  env?: RuntimeEnv
+): Promise<{ deliveredLive: boolean }> {
+  const r = resolveEnv(env);
+  const phoneId = (r.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+  const token = (r.WHATSAPP_ACCESS_TOKEN || '').trim();
 
   if (!phoneId || !token) {
     return { deliveredLive: false };
@@ -122,9 +133,11 @@ export async function sendWhatsappCustomMessage(params: {
   message: string;
   customPhoneId?: string;
   customToken?: string;
+  env?: RuntimeEnv;
 }): Promise<{ deliveredLive: boolean; messageId: string }> {
-  const phoneId = params.customPhoneId || (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
-  const token = params.customToken || (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+  const r = resolveEnv(params.env);
+  const phoneId = params.customPhoneId || (r.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+  const token = params.customToken || (r.WHATSAPP_ACCESS_TOKEN || '').trim();
 
   if (!phoneId || !token) {
     return {
@@ -163,9 +176,11 @@ export async function createRazorpayOrder(params: {
   receipt: string;
   customKeyId?: string;
   customKeySecret?: string;
+  env?: RuntimeEnv;
 }): Promise<{ orderId: string; keyId: string; amountPaise: number; live: boolean }> {
-  const keyId = params.customKeyId || (process.env.RAZORPAY_KEY_ID || '').trim();
-  const keySecret = params.customKeySecret || (process.env.RAZORPAY_KEY_SECRET || '').trim();
+  const r = resolveEnv(params.env);
+  const keyId = params.customKeyId || (r.RAZORPAY_KEY_ID || '').trim();
+  const keySecret = params.customKeySecret || (r.RAZORPAY_KEY_SECRET || '').trim();
   const amountPaise = Math.round(params.amountInr * 100);
 
   if (!keyId || !keySecret) {
@@ -208,9 +223,11 @@ export async function createShiprocketShipment(params: {
   weightKg?: number;
   customEmail?: string;
   customPassword?: string;
+  env?: RuntimeEnv;
 }): Promise<{ awbNumber: string; courierName: string; baseShippingCost: number; live: boolean }> {
-  const email = params.customEmail || (process.env.SHIPROCKET_EMAIL || '').trim();
-  const password = params.customPassword || (process.env.SHIPROCKET_PASSWORD || '').trim();
+  const r = resolveEnv(params.env);
+  const email = params.customEmail || (r.SHIPROCKET_EMAIL || '').trim();
+  const password = params.customPassword || (r.SHIPROCKET_PASSWORD || '').trim();
 
   if (!email || !password) {
     return {
