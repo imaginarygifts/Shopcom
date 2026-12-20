@@ -14,7 +14,7 @@
     {
       "binding": "DB",
       "database_name": "shopcom-db",
-      "database_id": "bb10e5e1-cfb8-4dab-81cd-93bf7b592c15",
+      "database_id": "f7aec9b9-5a0b-4706-a0fc-7237574e4bb7",
       "migrations_dir": "migrations"
     }
   ],
