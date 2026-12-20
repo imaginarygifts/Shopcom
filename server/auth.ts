@@ -1,10 +1,15 @@
 import crypto from 'node:crypto';
 import type { RuntimeEnv, SqlDb } from './sql.ts';
 
-const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+let ephemeralFallbackSecret: string | null = null;
 
 function getSessionSecret(env: RuntimeEnv): string {
-  return (env.SESSION_SECRET || '').trim() || EPHEMERAL_FALLBACK_SECRET;
+  const configured = (env.SESSION_SECRET || '').trim();
+  if (configured) return configured;
+  if (!ephemeralFallbackSecret) {
+    ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return ephemeralFallbackSecret;
 }
 
 export interface TokenPayload {
