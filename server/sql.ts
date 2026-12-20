@@ -111,7 +111,6 @@ export function createR2MediaStore(bucket: R2BucketLike): MediaStore {
 export interface RuntimeEnv {
   OWNER_ADMIN_PASSCODE?: string;
   SESSION_SECRET?: string;
-  GEMINI_API_KEY?: string;
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
   SHIPROCKET_EMAIL?: string;

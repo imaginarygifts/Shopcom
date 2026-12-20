@@ -1,15 +1,109 @@
-import crypto from 'node:crypto';
 import type { RuntimeEnv, SqlDb } from './sql.ts';
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
 let ephemeralFallbackSecret: string | null = null;
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function fromHex(hex: string): Uint8Array {
+  const clean = hex.length % 2 === 0 ? hex : `0${hex}`;
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function toBase64Url(input: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < input.length; i++) {
+    binary += String.fromCharCode(input[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(input: string): Uint8Array {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 function getSessionSecret(env: RuntimeEnv): string {
   const configured = (env.SESSION_SECRET || '').trim();
   if (configured) return configured;
   if (!ephemeralFallbackSecret) {
-    ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    ephemeralFallbackSecret = toHex(bytes);
   }
   return ephemeralFallbackSecret;
+}
+
+export function randomId(prefix: string): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return `${prefix}_${toHex(bytes)}`;
+}
+
+export function randomOtpCode(): string {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
+}
+
+export function randomDigits(min: number, max: number): number {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return min + (arr[0] % (max - min + 1));
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt as BufferSource, iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return `pbkdf2$${toHex(salt)}$${toHex(new Uint8Array(bits))}`;
+}
+
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'pbkdf2') return false;
+  try {
+    const salt = fromHex(parts[1]);
+    const expectedHex = parts[2];
+    const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: salt as BufferSource, iterations: 100000, hash: 'SHA-256' },
+      key,
+      256
+    );
+    return constantTimeEqual(toHex(new Uint8Array(bits)), expectedHex);
+  } catch {
+    return false;
+  }
 }
 
 export interface TokenPayload {
@@ -21,48 +115,40 @@ export interface TokenPayload {
   exp: number;
 }
 
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${hash}`;
+async function hmacSign(data: string, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(data));
+  return toBase64Url(new Uint8Array(sig));
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  const parts = stored.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, keyHex] = parts;
-  const expected = Buffer.from(keyHex, 'hex');
-  const derived = crypto.scryptSync(password, salt, 64);
-  if (expected.length !== derived.length) return false;
-  return crypto.timingSafeEqual(expected, derived);
-}
-
-export function createSessionToken(
+export async function createSessionToken(
   payload: Omit<TokenPayload, 'exp'>,
   env: RuntimeEnv,
   ttlHours = 12
-): string {
+): Promise<string> {
   const full: TokenPayload = {
     ...payload,
     exp: Date.now() + ttlHours * 3600 * 1000,
   };
-  const data = Buffer.from(JSON.stringify(full)).toString('base64url');
-  const sig = crypto.createHmac('sha256', getSessionSecret(env)).update(data).digest('base64url');
+  const data = toBase64Url(encoder.encode(JSON.stringify(full)));
+  const sig = await hmacSign(data, getSessionSecret(env));
   return `${data}.${sig}`;
 }
 
-export function verifySessionToken(token: string, env: RuntimeEnv): TokenPayload | null {
+export async function verifySessionToken(token: string, env: RuntimeEnv): Promise<TokenPayload | null> {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [data, sig] = parts;
-  const expectedSig = crypto.createHmac('sha256', getSessionSecret(env)).update(data).digest('base64url');
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return null;
-  }
+  const expectedSig = await hmacSign(data, getSessionSecret(env));
+  if (!constantTimeEqual(sig, expectedSig)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as TokenPayload;
+    const parsed = JSON.parse(decoder.decode(fromBase64Url(data))) as TokenPayload;
     if (!parsed.exp || Date.now() > parsed.exp) return null;
     return parsed;
   } catch {
@@ -70,7 +156,7 @@ export function verifySessionToken(token: string, env: RuntimeEnv): TokenPayload
   }
 }
 
-export function authenticateHeader(authHeader: string | null, env: RuntimeEnv): TokenPayload | null {
+export async function authenticateHeader(authHeader: string | null, env: RuntimeEnv): Promise<TokenPayload | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
   if (!token) return null;
@@ -110,7 +196,7 @@ export async function claimOwnerPasscode(
   if (passcode.trim().length < 6) {
     return { ok: false, error: 'Passcode must be at least 6 characters.' };
   }
-  const hashed = hashPassword(passcode.trim());
+  const hashed = await hashPassword(passcode.trim());
   await db.run('INSERT OR REPLACE INTO system_config (key, value) VALUES (?, ?)', 'owner_passcode_hash', hashed);
   return { ok: true };
 }
@@ -122,10 +208,7 @@ export async function verifyOwnerPasscode(
 ): Promise<boolean> {
   const envPass = (env.OWNER_ADMIN_PASSCODE || '').trim();
   if (envPass.length > 0) {
-    const a = Buffer.from(passcode);
-    const b = Buffer.from(envPass);
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(a, b);
+    return constantTimeEqual(passcode, envPass);
   }
   const row = await db.get<{ value: string }>('SELECT value FROM system_config WHERE key = ?', 'owner_passcode_hash');
   if (!row || !row.value) return false;

@@ -36,6 +36,6 @@ export default {
       return env.STATIC_ASSETS.fetch(request);
     }
 
-    return new Response('Static assets binding (STATIC_ASSETS) is not configured.', { status: 404 });
+    return new Response('ShopCom static assets binding not configured.', { status: 404 });
   },
 };

@@ -1,145 +1,169 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Navbar, type AppView } from './components/Navbar';
-import { LandingPage } from './components/LandingPage';
-import { OnboardingFlow } from './components/OnboardingFlow';
-import { AuthModal } from './components/AuthModal';
-import { ClientDashboard } from './components/ClientDashboard';
-import { OwnerDashboard, type AdminPageKey } from './components/OwnerDashboard';
-import { AdminLoginPage } from './components/admin/AdminLoginPage';
+import { Globe, LayoutDashboard, LogOut, Menu, ShieldCheck, X } from 'lucide-react';
+import type { AppRoute, Offer, Plan, PlatformSettings, SessionState } from './types';
 import { apiFetch } from './lib/api';
-import type { AuthSession, Offer, Plan, PlatformSettings } from './types';
+import { LandingPage } from './components/LandingPage';
+import { CustomerLoginPage } from './components/CustomerLoginPage';
+import { AdminLoginPage } from './components/AdminLoginPage';
+import { ClientDashboard } from './components/ClientDashboard';
+import { OwnerDashboard } from './components/OwnerDashboard';
 
-function parseRoute(pathname: string): { view: AppView; adminPage: AdminPageKey } {
+interface CatalogResponse {
+  plans: Plan[];
+  offers: Offer[];
+  settings: PlatformSettings;
+}
+
+interface LaunchSeed {
+  planId?: string;
+  mode?: 'trial' | 'paid';
+  subdomain?: string;
+}
+
+const ROUTE_TO_PATH: Record<AppRoute, string> = {
+  home: '/',
+  customer_login: '/login',
+  launch: '/launch',
+  dashboard: '/dashboard',
+  admin_login: '/admin/login',
+  admin: '/admin',
+};
+
+function pathToRoute(pathname: string): AppRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
-  if (clean === '/admin' || clean.startsWith('/admin/')) {
-    const seg = clean.slice('/admin'.length).replace(/^\//, '') as AdminPageKey;
-    const validPages: AdminPageKey[] = [
-      'overview',
-      'users',
-      'disbursements',
-      'plans',
-      'orders',
-      'enquiries',
-      'templates',
-      'settings',
-    ];
-    return {
-      view: 'owner',
-      adminPage: validPages.includes(seg) ? seg : 'overview',
-    };
-  }
-  if (clean === '/launch') return { view: 'onboarding', adminPage: 'overview' };
-  if (clean === '/portal') return { view: 'client', adminPage: 'overview' };
-  return { view: 'landing', adminPage: 'overview' };
+  if (clean === '/admin/login') return 'admin_login';
+  if (clean === '/admin') return 'admin';
+  if (clean === '/dashboard') return 'dashboard';
+  if (clean === '/launch') return 'launch';
+  if (clean === '/login') return 'customer_login';
+  return 'home';
 }
 
 export default function App() {
-  const initial = parseRoute(window.location.pathname);
-  const [view, setView] = useState<AppView>(initial.view);
-  const [adminPage, setAdminPage] = useState<AdminPageKey>(initial.adminPage);
-
-  const [session, setSession] = useState<AuthSession | null>(null);
-  const [authModalMode, setAuthModalMode] = useState<'client' | 'owner' | null>(null);
-  const [inspectedClientId, setInspectedClientId] = useState<string | null>(null);
-
+  const [route, setRoute] = useState<AppRoute>(() => pathToRoute(window.location.pathname));
   const [plans, setPlans] = useState<Plan[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
+  const [session, setSession] = useState<SessionState | null>(null);
+  const [launchSeed, setLaunchSeed] = useState<LaunchSeed>({});
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const [onboardingPlanId, setOnboardingPlanId] = useState<string>('');
-  const [onboardingMode, setOnboardingMode] = useState<'trial' | 'paid'>('trial');
-
-  useEffect(() => {
-    apiFetch<{ plans: Plan[]; offers: Offer[]; settings: PlatformSettings }>('/api/public/catalog')
-      .then((res) => {
-        setPlans(res.plans);
-        setOffers(res.offers);
-        setSettings(res.settings);
-        if (res.plans[0]) setOnboardingPlanId(res.plans[0].id);
-      })
-      .catch(() => {});
+  const navigate = useCallback((next: AppRoute) => {
+    setRoute(next);
+    setMobileNavOpen(false);
+    const targetPath = ROUTE_TO_PATH[next];
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
   useEffect(() => {
-    const onPopState = () => {
-      const parsed = parseRoute(window.location.pathname);
-      setView(parsed.view);
-      setAdminPage(parsed.adminPage);
-    };
+    const onPopState = () => setRoute(pathToRoute(window.location.pathname));
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const syncUrl = useCallback((path: string) => {
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, '', path);
-    }
+  useEffect(() => {
+    apiFetch<CatalogResponse>('/api/public/catalog')
+      .then((res) => {
+        setPlans(res.plans || []);
+        setOffers(res.offers || []);
+        setSettings(res.settings || null);
+      })
+      .catch(() => {
+        // Keep initial empty state gracefully if server is starting up
+      });
   }, []);
 
-  const handleNavigate = (target: AppView, sectionId?: string) => {
-    setView(target);
-    if (target === 'landing') syncUrl('/');
-    else if (target === 'onboarding') syncUrl('/launch');
-    else if (target === 'client') {
-      syncUrl('/portal');
-      if (session?.role === 'client') setInspectedClientId(session.clientId || null);
-    } else if (target === 'owner') {
-      syncUrl(adminPage === 'overview' ? '/admin' : `/admin/${adminPage}`);
-    }
+  const handleStartLaunch = useCallback(
+    (opts: LaunchSeed) => {
+      setLaunchSeed(opts);
+      navigate('launch');
+    },
+    [navigate]
+  );
 
-    if (sectionId) {
-      requestAnimationFrame(() => {
-        document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
-      });
-    } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
-  const handleChangeAdminPage = (page: AdminPageKey) => {
-    setAdminPage(page);
-    syncUrl(page === 'overview' ? '/admin' : `/admin/${page}`);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleSelectPlan = (planId: string, mode: 'trial' | 'paid') => {
-    setOnboardingPlanId(planId);
-    setOnboardingMode(mode);
-    setView('onboarding');
-    syncUrl('/launch');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleAuthenticated = (newSession: AuthSession) => {
-    setSession(newSession);
-    setAuthModalMode(null);
-    if (newSession.role === 'owner') {
-      setView('owner');
-      syncUrl(adminPage === 'overview' ? '/admin' : `/admin/${adminPage}`);
-    } else {
-      setInspectedClientId(newSession.clientId || null);
-      setView('client');
-      syncUrl('/portal');
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleLogout = () => {
+  const handleSignOut = useCallback(() => {
     setSession(null);
-    setInspectedClientId(null);
-    setView('landing');
-    syncUrl('/');
-  };
+    setMobileNavOpen(false);
+    navigate('home');
+  }, [navigate]);
 
-  const activeClientId = inspectedClientId || session?.clientId || '';
+  // Customer Login & 2-Minute Launch
+  if (route === 'customer_login' || route === 'launch') {
+    return (
+      <CustomerLoginPage
+        initialTab={route === 'launch' ? 'launch' : 'login'}
+        initialPlanId={launchSeed.planId}
+        initialMode={launchSeed.mode}
+        initialSubdomain={launchSeed.subdomain}
+        plans={plans}
+        offers={offers}
+        onAuthenticated={(nextSession) => {
+          setSession(nextSession);
+          navigate(nextSession.role === 'owner' ? 'admin' : 'dashboard');
+        }}
+        onBackHome={() => navigate('home')}
+        onGoAdminLogin={() => navigate('admin_login')}
+      />
+    );
+  }
 
-  // Dedicated full-page /admin route
-  if (view === 'owner') {
+  // Dedicated Admin Login
+  if (route === 'admin_login') {
+    return (
+      <AdminLoginPage
+        onAuthenticated={(nextSession) => {
+          setSession(nextSession);
+          navigate('admin');
+        }}
+        onBackHome={() => navigate('home')}
+        onGoCustomerLogin={() => navigate('customer_login')}
+      />
+    );
+  }
+
+  // Customer Dashboard (protected)
+  if (route === 'dashboard') {
+    if (!session || session.role !== 'client' || !session.clientId) {
+      return (
+        <CustomerLoginPage
+          initialTab="login"
+          plans={plans}
+          offers={offers}
+          onAuthenticated={(nextSession) => {
+            setSession(nextSession);
+            navigate(nextSession.role === 'owner' ? 'admin' : 'dashboard');
+          }}
+          onBackHome={() => navigate('home')}
+          onGoAdminLogin={() => navigate('admin_login')}
+        />
+      );
+    }
+
+    return (
+      <ClientDashboard
+        token={session.token}
+        clientId={session.clientId}
+        plans={plans}
+        onBackToWebsite={() => navigate('home')}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
+  // Owner Admin Console (protected)
+  if (route === 'admin') {
     if (!session || session.role !== 'owner') {
       return (
         <AdminLoginPage
-          onBackToSite={() => handleNavigate('landing')}
-          onAuthenticated={handleAuthenticated}
+          onAuthenticated={(nextSession) => {
+            setSession(nextSession);
+            navigate('admin');
+          }}
+          onBackHome={() => navigate('home')}
+          onGoCustomerLogin={() => navigate('customer_login')}
         />
       );
     }
@@ -147,89 +171,127 @@ export default function App() {
     return (
       <OwnerDashboard
         token={session.token}
-        activePage={adminPage}
-        onChangePage={handleChangeAdminPage}
-        onInspectClient={(cid) => {
-          setInspectedClientId(cid);
-          setView('client');
-          syncUrl('/portal');
-        }}
-        onExitToSite={() => handleNavigate('landing')}
-        onLogout={handleLogout}
+        onBackToWebsite={() => navigate('home')}
+        onSignOut={handleSignOut}
       />
     );
   }
 
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <Navbar
-        currentView={view}
-        onNavigate={handleNavigate}
-        session={session}
-        onOpenAuth={(mode) => {
-          if (mode === 'owner') {
-            handleNavigate('owner');
-          } else {
-            setAuthModalMode(mode);
-          }
-        }}
-        onLogout={handleLogout}
-      />
-
-      {view === 'landing' && (
-        <LandingPage
-          plans={plans}
-          offers={offers}
-          settings={settings}
-          onSelectPlan={handleSelectPlan}
-          onOpenAuth={(mode) => {
-            if (mode === 'owner') {
-              handleNavigate('owner');
-            } else {
-              setAuthModalMode(mode);
-            }
-          }}
-        />
-      )}
-
-      {view === 'onboarding' && (
-        <OnboardingFlow
-          plans={plans}
-          offers={offers}
-          initialPlanId={onboardingPlanId}
-          initialMode={onboardingMode}
-          onBack={() => handleNavigate('landing')}
-          onSuccess={handleAuthenticated}
-        />
-      )}
-
-      {view === 'client' && session && activeClientId && (
-        <div>
-          {session.role === 'owner' && (
-            <div className="border-b border-blue-200 bg-blue-50 px-6 py-2.5 text-xs text-blue-900">
-              <div className="mx-auto flex max-w-7xl items-center justify-between">
-                <span>Inspecting client workspace as ShopCom Owner</span>
-                <button
-                  type="button"
-                  onClick={() => handleNavigate('owner')}
-                  className="font-semibold underline cursor-pointer"
-                >
-                  Return to Admin Portal
-                </button>
-              </div>
-            </div>
-          )}
-          <ClientDashboard clientId={activeClientId} token={session.token} plans={plans} />
-        </div>
-      )}
-
-      {authModalMode && (
-        <AuthModal
-          initialMode={authModalMode}
-          onClose={() => setAuthModalMode(null)}
-          onAuthenticated={handleAuthenticated}
-        />
-      )}
-    </div>
+  const landingNode = (
+    <LandingPage
+      plans={plans}
+      offers={offers}
+      settings={settings}
+      session={session}
+      onStartLaunch={handleStartLaunch}
+      onGoCustomerLogin={() => navigate('customer_login')}
+      onGoAdminLogin={() => navigate('admin_login')}
+      onGoDashboard={() => navigate('dashboard')}
+      onGoAdmin={() => navigate('admin')}
+    />
   );
+
+  // When signed in and viewing the website frontend, show a clean sidebar switcher
+  if (session) {
+    const isOwner = session.role === 'owner';
+    const sidebarBody = (
+      <div className="flex h-full flex-col justify-between p-4">
+        <div>
+          <div className="border-b border-slate-200 px-2 pb-4">
+            <p className="font-display text-base font-bold text-slate-900">ShopCom</p>
+            <p className="mt-0.5 truncate text-xs text-slate-500">{session.displayName}</p>
+            <p className="mt-0.5 text-[11px] font-medium text-blue-700">
+              {isOwner ? 'Admin Account' : 'Customer Account'}
+            </p>
+          </div>
+
+          <nav className="mt-4 space-y-1">
+            <button
+              type="button"
+              onClick={() => navigate('home')}
+              className="flex w-full items-center gap-2.5 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+            >
+              <Globe className="h-4 w-4 shrink-0" />
+              Website Frontend
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate(isOwner ? 'admin' : 'dashboard')}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+            >
+              {isOwner ? (
+                <>
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-slate-600" />
+                  Admin Dashboard
+                </>
+              ) : (
+                <>
+                  <LayoutDashboard className="h-4 w-4 shrink-0 text-slate-600" />
+                  Customer Dashboard
+                </>
+              )}
+            </button>
+          </nav>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap cursor-pointer"
+        >
+          <LogOut className="h-4 w-4 shrink-0" />
+          Sign Out
+        </button>
+      </div>
+    );
+
+    return (
+      <div className="flex min-h-screen bg-slate-50 text-slate-900">
+        <aside className="hidden lg:block w-56 shrink-0 border-r border-slate-200 bg-white sticky top-0 h-screen">
+          {sidebarBody}
+        </aside>
+
+        {mobileNavOpen && (
+          <div className="fixed inset-0 z-50 flex lg:hidden">
+            <div className="fixed inset-0 bg-slate-900/50" onClick={() => setMobileNavOpen(false)} />
+            <div className="relative z-10 w-60 bg-white shadow-xl">
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                className="absolute right-3 top-3 rounded p-1 text-slate-500 cursor-pointer"
+                aria-label="Close navigation"
+              >
+                <X className="h-4 w-4" />
+              </button>
+              {sidebarBody}
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2 lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-800 cursor-pointer"
+            >
+              <Menu className="h-4 w-4" />
+              Menu
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate(isOwner ? 'admin' : 'dashboard')}
+              className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+            >
+              {isOwner ? 'Admin Dashboard' : 'Customer Dashboard'}
+            </button>
+          </div>
+          {landingNode}
+        </div>
+      </div>
+    );
+  }
+
+  return landingNode;
 }
