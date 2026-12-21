@@ -68,6 +68,47 @@ export function cleanSubdomain(raw: string): string {
     .slice(0, 32);
 }
 
+const ALLOWED_LOGO_TYPES = new Map<string, string>([
+  ['image/png', 'png'],
+  ['image/jpeg', 'jpg'],
+  ['image/webp', 'webp'],
+]);
+
+function sanitizeLogoUrl(raw?: string): string {
+  const value = (raw || '').trim();
+  if (!value) return '';
+  if (value.startsWith('/media/')) return value;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+async function saveLogoDataUrl(
+  dataUrl: string | undefined,
+  clientId: string,
+  media: MediaStore | undefined
+): Promise<string | null> {
+  if (!dataUrl || !media) return null;
+  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return null;
+  const contentType = match[1];
+  const ext = ALLOWED_LOGO_TYPES.get(contentType);
+  if (!ext) return null;
+  const bin = atob(match[2]);
+  if (bin.length === 0 || bin.length > 2 * 1024 * 1024) return null;
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const key = `clients/${clientId}/logo_${Date.now()}.${ext}`;
+  await media.put(key, bytes, contentType);
+  return `/media/${key}`;
+}
+
 function isWhatsappConfigured(env: RuntimeEnv): boolean {
   return Boolean((env.WHATSAPP_PHONE_NUMBER_ID || '').trim() && (env.WHATSAPP_ACCESS_TOKEN || '').trim());
 }
@@ -137,7 +178,32 @@ function mapClientRow(row: Record<string, unknown>, secrets?: Record<string, unk
     bankAccountNumberMasked: masked,
     bankIfsc: String(row.bank_ifsc || ''),
     upiId: String(row.upi_id || ''),
+    logoUrl: String(row.logo_url || ''),
+    frontendTheme: String(row.frontend_theme || 'light') === 'dark' ? 'dark' : 'light',
+    announcementText: String(row.announcement_text || ''),
+    aboutUs: String(row.about_us || ''),
+    shippingPolicy: String(row.shipping_policy || ''),
+    refundPolicy: String(row.refund_policy || ''),
+    privacyPolicy: String(row.privacy_policy || ''),
+    termsPolicy: String(row.terms_policy || ''),
+    instagramUrl: String(row.instagram_url || ''),
+    youtubeUrl: String(row.youtube_url || ''),
+    facebookUrl: String(row.facebook_url || ''),
+    codEnabled: row.cod_enabled === undefined ? true : Boolean(row.cod_enabled),
+    advancePaymentEnabled: Boolean(row.advance_payment_enabled),
+    shippingFlatFee: Number(row.shipping_flat_fee || 0),
+    freeShippingAbove: Number(row.free_shipping_above ?? 999),
   };
+}
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  try {
+    if (typeof raw === 'string' && raw.trim()) return JSON.parse(raw) as T;
+    if (raw && typeof raw === 'object') return raw as T;
+  } catch {
+    // fallback
+  }
+  return fallback;
 }
 
 function canAccessClient(session: TokenPayload | null, clientId: string): boolean {
@@ -274,7 +340,7 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       return json({ ok: true, id: enqId }, 201);
     }
 
-    // Multi-tenant resolution endpoint
+    // Multi-tenant resolution endpoint (Full E-Commerce Storefront Template)
     const siteParams = method === 'GET' ? matchPattern('/api/sites/:subdomain', pathname) : null;
     if (siteParams) {
       const slug = cleanSubdomain(siteParams.subdomain);
@@ -287,28 +353,277 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       if (client.billing_status === 'suspended' || client.billing_status === 'expired') {
         return json({ error: 'Website paused due to billing status.' }, 403);
       }
-      const products = await db.all(
-        'SELECT id, name, sku, category, price, compare_at_price, stock, description FROM client_products WHERE client_id = ? AND is_published = 1',
-        String(client.id)
+      const cid = String(client.id);
+      const productRows = await db.all<Record<string, unknown>>(
+        'SELECT * FROM client_products WHERE client_id = ? AND is_published = 1 ORDER BY created_at DESC',
+        cid
       );
-      const sections = await db.all(
-        'SELECT id, section_type, title, subtitle, cta_label, sort_order FROM homepage_sections WHERE client_id = ? AND is_visible = 1 ORDER BY sort_order ASC',
-        String(client.id)
+      const products = productRows.map((p) => ({
+        id: String(p.id),
+        clientId: String(p.client_id),
+        name: String(p.name),
+        sku: String(p.sku),
+        category: String(p.category),
+        price: Number(p.price),
+        compareAtPrice: Number(p.compare_at_price || 0),
+        stock: Number(p.stock || 0),
+        description: String(p.description || ''),
+        imageUrl: String(p.image_url || ''),
+        isPublished: Boolean(p.is_published),
+        createdAt: String(p.created_at),
+      }));
+      const categories = Array.from(new Set(products.map((p) => p.category).filter(Boolean)));
+      const sectionRows = await db.all<Record<string, unknown>>(
+        'SELECT * FROM homepage_sections WHERE client_id = ? AND is_visible = 1 ORDER BY sort_order ASC',
+        cid
       );
+      const sections = sectionRows.map((s) => ({
+        id: String(s.id),
+        clientId: String(s.client_id),
+        sectionType: String(s.section_type),
+        title: String(s.title),
+        subtitle: String(s.subtitle || ''),
+        ctaLabel: String(s.cta_label || ''),
+        config: parseJsonSafe(s.config_json, {}),
+        isVisible: Boolean(s.is_visible),
+        sortOrder: Number(s.sort_order),
+      }));
+      const couponRows = await db.all<Record<string, unknown>>(
+        'SELECT * FROM client_coupons WHERE client_id = ? AND is_active = 1 ORDER BY created_at DESC',
+        cid
+      );
+      const coupons = couponRows.map((c) => ({
+        id: String(c.id),
+        clientId: String(c.client_id),
+        code: String(c.code),
+        title: String(c.title),
+        discountType: String(c.discount_type) === 'flat' ? 'flat' : 'percent',
+        discountValue: Number(c.discount_value),
+        minOrderAmount: Number(c.min_order_amount || 0),
+        isActive: Boolean(c.is_active),
+        createdAt: String(c.created_at),
+      }));
+      const reviewRows = await db.all<Record<string, unknown>>(
+        'SELECT * FROM client_reviews WHERE client_id = ? AND is_approved = 1 ORDER BY created_at DESC LIMIT 50',
+        cid
+      );
+      const reviews = reviewRows.map((r) => ({
+        id: String(r.id),
+        clientId: String(r.client_id),
+        productId: r.product_id ? String(r.product_id) : null,
+        customerName: String(r.customer_name),
+        rating: Number(r.rating),
+        comment: String(r.comment),
+        isApproved: Boolean(r.is_approved),
+        createdAt: String(r.created_at),
+      }));
       return json({
         tenant: {
-          id: client.id,
-          businessName: client.business_name,
-          subdomain: client.subdomain,
-          customDomain: client.custom_domain,
-          billingStatus: client.billing_status,
-          storeTagline: client.store_tagline,
-          supportEmail: client.support_email,
-          supportPhone: client.support_phone,
+          id: cid,
+          businessName: String(client.business_name),
+          subdomain: String(client.subdomain),
+          customDomain: client.custom_domain ? String(client.custom_domain) : null,
+          billingStatus: String(client.billing_status),
+          storeTagline: String(client.store_tagline || ''),
+          supportEmail: String(client.support_email || client.email || ''),
+          supportPhone: String(client.support_phone || client.phone || ''),
+          logoUrl: String(client.logo_url || ''),
+          frontendTheme: String(client.frontend_theme || 'light') === 'dark' ? 'dark' : 'light',
+          announcementText: String(client.announcement_text || ''),
+          aboutUs: String(client.about_us || ''),
+          shippingPolicy: String(client.shipping_policy || ''),
+          refundPolicy: String(client.refund_policy || ''),
+          privacyPolicy: String(client.privacy_policy || ''),
+          termsPolicy: String(client.terms_policy || ''),
+          instagramUrl: String(client.instagram_url || ''),
+          youtubeUrl: String(client.youtube_url || ''),
+          facebookUrl: String(client.facebook_url || ''),
+          codEnabled: client.cod_enabled === undefined ? true : Boolean(client.cod_enabled),
+          advancePaymentEnabled: Boolean(client.advance_payment_enabled),
+          shippingFlatFee: Number(client.shipping_flat_fee || 0),
+          freeShippingAbove: Number(client.free_shipping_above ?? 999),
+          razorpayMode: String(client.razorpay_mode || 'disabled'),
+          allowShopcomRazorpay: Boolean(client.allow_shopcom_razorpay),
         },
         products,
+        categories,
         sections,
+        coupons,
+        reviews,
       });
+    }
+
+    // Public Storefront Checkout Order Placement
+    const siteOrderParams = method === 'POST' ? matchPattern('/api/sites/:subdomain/orders', pathname) : null;
+    if (siteOrderParams) {
+      const slug = cleanSubdomain(siteOrderParams.subdomain);
+      const client = await db.get<Record<string, unknown>>(
+        'SELECT * FROM clients WHERE subdomain = ? OR custom_domain = ?',
+        slug,
+        siteOrderParams.subdomain
+      );
+      if (!client) return json({ error: 'Storefront not found.' }, 404);
+      if (client.billing_status === 'trial') {
+        return json({ error: 'Real checkout orders are disabled during the 10-day Free Trial. Store owner must upgrade to accept live orders.' }, 403);
+      }
+      if (client.billing_status !== 'active') {
+        return json({ error: 'Store is currently paused.' }, 403);
+      }
+      const b = await readJson<{
+        customerName?: string;
+        customerPhone?: string;
+        customerAddress?: string;
+        customerPincode?: string;
+        paymentChoice?: string;
+        couponCode?: string;
+        items?: Array<{ productId: string; quantity: number }>;
+      }>(request);
+      const customerName = String(b.customerName || '').trim();
+      const customerPhone = normalizePhone(String(b.customerPhone || ''));
+      const customerAddress = String(b.customerAddress || '').trim();
+      const customerPincode = String(b.customerPincode || '').replace(/\D/g, '').slice(0, 6);
+      const items = Array.isArray(b.items) ? b.items : [];
+      if (!customerName || customerPhone.length !== 10 || !customerAddress || items.length === 0) {
+        return json({ error: 'Enter your name, 10-digit phone, delivery address, and at least 1 product.' }, 400);
+      }
+
+      const cid = String(client.id);
+      let subtotal = 0;
+      const summaryParts: string[] = [];
+      for (const item of items) {
+        const qty = Math.max(1, Math.min(99, Math.floor(Number(item.quantity || 1))));
+        const prod = await db.get<{ name: string; price: number }>(
+          'SELECT name, price FROM client_products WHERE id = ? AND client_id = ? AND is_published = 1',
+          String(item.productId),
+          cid
+        );
+        if (!prod) continue;
+        subtotal += Number(prod.price) * qty;
+        summaryParts.push(`${qty}x ${prod.name}`);
+      }
+      if (subtotal <= 0 || summaryParts.length === 0) {
+        return json({ error: 'Cart items are no longer available.' }, 400);
+      }
+
+      let couponDiscount = 0;
+      const couponCode = String(b.couponCode || '').trim().toUpperCase();
+      if (couponCode) {
+        const cpn = await db.get<Record<string, unknown>>(
+          'SELECT * FROM client_coupons WHERE client_id = ? AND upper(code) = ? AND is_active = 1',
+          cid,
+          couponCode
+        );
+        if (cpn && subtotal >= Number(cpn.min_order_amount || 0)) {
+          couponDiscount =
+            String(cpn.discount_type) === 'flat'
+              ? Number(cpn.discount_value)
+              : Math.round((subtotal * Number(cpn.discount_value)) / 100);
+        }
+      }
+      const afterDiscount = Math.max(0, subtotal - couponDiscount);
+      const freeAbove = Number(client.free_shipping_above ?? 999);
+      const shippingFee = afterDiscount >= freeAbove ? 0 : Number(client.shipping_flat_fee || 0);
+      const totalAmount = Number((afterDiscount + shippingFee).toFixed(2));
+
+      const choice = b.paymentChoice === 'cod' ? 'cod' : b.paymentChoice === 'advance' ? 'advance' : 'online';
+      const settings = await getPlatformSettings(db, env);
+      const now = new Date().toISOString();
+      const orderNum = `ORD-${randomDigits(10000, 99999)}`;
+
+      let payMethod = 'cod';
+      let payStatus = 'pending';
+      let disb = 'na';
+      if (choice === 'online' || choice === 'advance') {
+        if (client.razorpay_mode === 'shopcom' && client.allow_shopcom_razorpay) {
+          const fee = Number(((totalAmount * settings.razorpayPlatformFeePercent) / 100).toFixed(2));
+          const net = Number((totalAmount - fee).toFixed(2));
+          await db.run('UPDATE clients SET wallet_balance = wallet_balance + ? WHERE id = ?', net, cid);
+          await db.run(
+            "INSERT INTO wallet_transactions (id, client_id, tx_type, amount, gross_amount, fee_amount, direction, status, description, reference_id, created_at) VALUES (?, ?, 'razorpay_collection', ?, ?, ?, 'credit', 'completed', ?, ?, ?)",
+            randomId('tx'), cid, net, totalAmount, fee,
+            `Storefront #${orderNum} via ShopCom Razorpay (${settings.razorpayPlatformFeePercent}% fee)`,
+            orderNum, now
+          );
+          payMethod = 'shopcom_razorpay';
+          payStatus = choice === 'advance' ? 'advance_paid' : 'paid';
+          disb = 'credited_to_wallet';
+        } else if (client.razorpay_mode === 'own') {
+          payMethod = 'own_razorpay';
+          payStatus = choice === 'advance' ? 'advance_paid' : 'paid';
+        } else {
+          payMethod = 'online_pending';
+          payStatus = 'pending';
+        }
+      }
+
+      if (client.whatsapp_mode === 'shopcom' && client.allow_shopcom_whatsapp && Number(client.wallet_balance) >= settings.whatsappMessageRateInr) {
+        await db.run('UPDATE clients SET wallet_balance = wallet_balance - ? WHERE id = ?', settings.whatsappMessageRateInr, cid);
+        await db.run(
+          "INSERT INTO wallet_transactions (id, client_id, tx_type, amount, gross_amount, fee_amount, direction, status, description, reference_id, created_at) VALUES (?, ?, 'whatsapp_charge', ?, ?, 0, 'debit', 'completed', ?, ?, ?)",
+          randomId('tx'), cid, settings.whatsappMessageRateInr, settings.whatsappMessageRateInr,
+          `WhatsApp order confirmation #${orderNum}`, orderNum, now
+        );
+      }
+
+      const ordId = randomId('ord');
+      const itemsSummary = `${summaryParts.join(', ')} | Ship: ${customerAddress}${customerPincode ? ` - ${customerPincode}` : ''}${couponCode && couponDiscount > 0 ? ` | Coupon: ${couponCode}` : ''}`;
+      await db.run(
+        'INSERT INTO client_orders (id, client_id, order_number, customer_name, customer_phone, items_summary, total_amount, payment_method, payment_status, shipping_mode, shipping_status, awb_number, shipping_fee_charged, disbursement_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ordId, cid, orderNum, customerName, customerPhone, itemsSummary, totalAmount,
+        payMethod, payStatus,
+        client.shiprocket_mode === 'shopcom' ? 'shopcom_shiprocket' : 'manual',
+        'new', '', shippingFee, disb, now
+      );
+      return json({
+        ok: true,
+        id: ordId,
+        orderNumber: orderNum,
+        subtotal,
+        couponDiscount,
+        shippingFee,
+        totalAmount,
+        paymentMethod: payMethod,
+        paymentStatus: payStatus,
+      }, 201);
+    }
+
+    // Public Storefront Customer Review submission
+    const siteRevParams = method === 'POST' ? matchPattern('/api/sites/:subdomain/reviews', pathname) : null;
+    if (siteRevParams) {
+      const slug = cleanSubdomain(siteRevParams.subdomain);
+      const client = await db.get<{ id: string }>('SELECT id FROM clients WHERE subdomain = ? OR custom_domain = ?', slug, siteRevParams.subdomain);
+      if (!client) return json({ error: 'Storefront not found.' }, 404);
+      const b = await readJson<{ productId?: string; customerName?: string; rating?: number; comment?: string }>(request);
+      const name = String(b.customerName || '').trim();
+      const comment = String(b.comment || '').trim();
+      const rating = Math.max(1, Math.min(5, Math.round(Number(b.rating || 5))));
+      if (!name || !comment) return json({ error: 'Name and review text are required.' }, 400);
+      const revId = randomId('rev');
+      const now = new Date().toISOString();
+      await db.run(
+        'INSERT INTO client_reviews (id, client_id, product_id, customer_name, rating, comment, is_approved, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)',
+        revId, client.id, b.productId || null, name.slice(0, 80), rating, comment.slice(0, 1000), now
+      );
+      return json({ ok: true, id: revId }, 201);
+    }
+
+    // Public Storefront Enquiry / Contact submission
+    const siteEnqParams = method === 'POST' ? matchPattern('/api/sites/:subdomain/enquiries', pathname) : null;
+    if (siteEnqParams) {
+      const slug = cleanSubdomain(siteEnqParams.subdomain);
+      const client = await db.get<{ id: string; business_name: string }>('SELECT id, business_name FROM clients WHERE subdomain = ? OR custom_domain = ?', slug, siteEnqParams.subdomain);
+      if (!client) return json({ error: 'Storefront not found.' }, 404);
+      const b = await readJson<{ name?: string; phone?: string; email?: string; message?: string }>(request);
+      if (!b.name?.trim() || !b.phone?.trim() || !b.message?.trim()) {
+        return json({ error: 'Name, WhatsApp number, and message are required.' }, 400);
+      }
+      const enqId = randomId('enq');
+      await db.run(
+        'INSERT INTO enquiries (id, client_id, name, phone, email, subject, message, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        enqId, client.id, b.name.trim(), normalizePhone(b.phone), (b.email || '').trim(),
+        `Store Enquiry: ${client.business_name}`, b.message.trim(), 'new', new Date().toISOString()
+      );
+      return json({ ok: true, id: enqId }, 201);
     }
 
     // 2-Minute Launch Registration (Customer Signup + Plan + Subdomain)
@@ -370,6 +685,8 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       const now = new Date().toISOString();
       const trialEndsAt = isTrial ? new Date(Date.now() + Number(plan.trial_days || 10) * 86400000).toISOString() : null;
       const planRenewsAt = !isTrial ? new Date(Date.now() + 365 * 86400000).toISOString() : null;
+      const uploadedLogo = await saveLogoDataUrl(body.logoDataUrl, clientId, media);
+      const finalLogoUrl = uploadedLogo || sanitizeLogoUrl(body.logoUrl);
 
       await db.run(
         `INSERT INTO clients (
@@ -379,8 +696,8 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
           traffic_used_gb, traffic_limit_gb, wallet_balance,
           allow_shopcom_razorpay, allow_shopcom_shiprocket, allow_shopcom_whatsapp,
           razorpay_mode, shiprocket_mode, whatsapp_mode,
-          support_email, support_phone
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 12, ?, 0.1, ?, 0, 0, 0, 0, 'disabled', 'disabled', 'disabled', ?, ?)`,
+          support_email, support_phone, logo_url
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 12, ?, 0.1, ?, 0, 0, 0, 0, 'disabled', 'disabled', 'disabled', ?, ?, ?)`,
         clientId,
         businessName,
         ownerName,
@@ -399,7 +716,8 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         Number(plan.storage_limit_mb),
         Number(plan.traffic_limit_gb),
         email,
-        phone
+        phone,
+        finalLogoUrl
       );
 
       await db.run('INSERT INTO client_secrets (client_id) VALUES (?)', clientId);
@@ -435,7 +753,10 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
           clientId,
           displayName: businessName,
           subdomain: slug,
+          email,
           phone,
+          logoUrl: finalLogoUrl,
+          adminLoginUrl: `/site/${slug}/admin/login`,
           billedAmount: isTrial ? 0 : billedAmount,
         },
         201
@@ -558,6 +879,46 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       return json({ token, role: 'client', clientId: client.id, displayName: client.business_name, phone: client.phone });
     }
 
+    // Store-scoped Admin Login (/site/:subdomain/admin/login)
+    if (method === 'POST' && pathname === '/api/auth/store-admin-login') {
+      const body = await readJson<{ subdomain?: string; identifier?: string; password?: string }>(request);
+      const slug = cleanSubdomain(String(body.subdomain || ''));
+      const identifier = String(body.identifier || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!slug || !identifier || !password) {
+        return json({ error: 'Enter your store email/phone and Admin Secured Key.' }, 400);
+      }
+      const phone = normalizePhone(identifier);
+      const client = await db.get<{
+        id: string;
+        business_name: string;
+        phone: string;
+        subdomain: string;
+        password_hash: string;
+      }>(
+        'SELECT id, business_name, phone, subdomain, password_hash FROM clients WHERE subdomain = ? AND (lower(email) = ? OR lower(username) = ? OR phone = ?)',
+        slug,
+        identifier,
+        identifier,
+        phone
+      );
+      if (!client || !(await verifyPassword(password, client.password_hash))) {
+        return json({ error: 'Invalid admin credentials for this store.' }, 401);
+      }
+      const token = await createSessionToken(
+        { sub: client.id, role: 'client', clientId: client.id, displayName: client.business_name, phone: client.phone },
+        env
+      );
+      return json({
+        token,
+        role: 'client',
+        clientId: client.id,
+        displayName: client.business_name,
+        phone: client.phone,
+        subdomain: client.subdomain,
+      });
+    }
+
     // Admin Login (Completely separate!)
     if (method === 'GET' && pathname === '/api/auth/owner-status') {
       return json(await getOwnerPasscodeStatus(db, env));
@@ -606,12 +967,25 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         const secrets = await db.get<Record<string, unknown>>('SELECT * FROM client_secrets WHERE client_id = ?', clientId);
         const products = (await db.all<Record<string, unknown>>('SELECT * FROM client_products WHERE client_id = ? ORDER BY created_at DESC', clientId)).map((p) => ({
           id: p.id, clientId: p.client_id, name: p.name, sku: p.sku, category: p.category,
-          price: Number(p.price), compareAtPrice: Number(p.compare_at_price), stock: Number(p.stock),
-          description: p.description, isPublished: Boolean(p.is_published), createdAt: p.created_at,
+          price: Number(p.price), compareAtPrice: Number(p.compare_at_price || 0), stock: Number(p.stock || 0),
+          description: String(p.description || ''), imageUrl: String(p.image_url || ''),
+          isPublished: Boolean(p.is_published), createdAt: p.created_at,
         }));
         const sections = (await db.all<Record<string, unknown>>('SELECT * FROM homepage_sections WHERE client_id = ? ORDER BY sort_order ASC', clientId)).map((s) => ({
           id: s.id, clientId: s.client_id, sectionType: s.section_type, title: s.title,
-          subtitle: s.subtitle, ctaLabel: s.cta_label, isVisible: Boolean(s.is_visible), sortOrder: Number(s.sort_order),
+          subtitle: s.subtitle, ctaLabel: s.cta_label, config: parseJsonSafe(s.config_json, {}),
+          isVisible: Boolean(s.is_visible), sortOrder: Number(s.sort_order),
+        }));
+        const coupons = (await db.all<Record<string, unknown>>('SELECT * FROM client_coupons WHERE client_id = ? ORDER BY created_at DESC', clientId)).map((c) => ({
+          id: c.id, clientId: c.client_id, code: c.code, title: c.title,
+          discountType: String(c.discount_type) === 'flat' ? 'flat' : 'percent',
+          discountValue: Number(c.discount_value), minOrderAmount: Number(c.min_order_amount || 0),
+          isActive: Boolean(c.is_active), createdAt: c.created_at,
+        }));
+        const reviews = (await db.all<Record<string, unknown>>('SELECT * FROM client_reviews WHERE client_id = ? ORDER BY created_at DESC', clientId)).map((r) => ({
+          id: r.id, clientId: r.client_id, productId: r.product_id || null,
+          customerName: r.customer_name, rating: Number(r.rating), comment: r.comment,
+          isApproved: Boolean(r.is_approved), createdAt: r.created_at,
         }));
         const milestones = (await db.all<Record<string, unknown>>('SELECT * FROM milestones WHERE client_id = ?', clientId)).map((ms) => ({
           id: ms.id, clientId: ms.client_id, title: ms.title, phase: ms.phase,
@@ -639,6 +1013,8 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
           client: mapClientRow(row, secrets),
           products,
           sections,
+          coupons,
+          reviews,
           milestones,
           accounting,
           transactions,
@@ -652,15 +1028,72 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       if (m) {
         const clientId = m.id;
         if (!canAccessClient(session, clientId)) return json({ error: 'Access denied.' }, 403);
-        const body = await readJson<Record<string, string>>(request);
+        const bodyRaw = await readJson<Record<string, unknown>>(request);
+        const body = bodyRaw as unknown as Record<string, string>;
         const existing = await db.get<Record<string, unknown>>('SELECT * FROM clients WHERE id = ?', clientId);
         if (!existing) return json({ error: 'Client not found.' }, 404);
         const prevDomain = existing.custom_domain ? String(existing.custom_domain) : null;
-        const cleanDomain = body.customDomain !== undefined ? (body.customDomain.trim().toLowerCase() || null) : prevDomain;
+        const cleanDomain = body.customDomain !== undefined ? (String(body.customDomain).trim().toLowerCase() || null) : prevDomain;
         const domainStatus = cleanDomain ? (cleanDomain === prevDomain ? String(existing.domain_status) : 'pending_dns') : 'subdomain_active';
+
+        const nextBusinessName =
+          body.businessName !== undefined && String(body.businessName).trim() ? String(body.businessName).trim() : null;
+        const nextEmail =
+          body.email !== undefined && String(body.email).trim() ? String(body.email).trim().toLowerCase() : null;
+        if (nextEmail && nextEmail !== String(existing.email).toLowerCase()) {
+          const emailTaken = await db.get<{ id: string }>(
+            'SELECT id FROM clients WHERE lower(email) = ? AND id != ?',
+            nextEmail,
+            clientId
+          );
+          if (emailTaken) return json({ error: 'That business email is already used by another account.' }, 409);
+        }
+
+        let nextPasswordHash: string | null = null;
+        if (body.newPassword !== undefined && String(body.newPassword).length > 0) {
+          if (String(body.newPassword).length < 6) {
+            return json({ error: 'New admin password must be at least 6 characters.' }, 400);
+          }
+          nextPasswordHash = await hashPassword(String(body.newPassword));
+        }
+
+        let nextLogoUrl: string | null = null;
+        if (body.logoDataUrl) {
+          const saved = await saveLogoDataUrl(String(body.logoDataUrl), clientId, media);
+          if (!saved) {
+            return json({ error: 'Logo must be a valid PNG, JPG, or WebP image under 2 MB.' }, 400);
+          }
+          nextLogoUrl = saved;
+        } else if (body.logoUrl !== undefined) {
+          nextLogoUrl = sanitizeLogoUrl(String(body.logoUrl));
+        }
+
+        const nextTheme = bodyRaw.frontendTheme === 'dark' ? 'dark' : bodyRaw.frontendTheme === 'light' ? 'light' : null;
+        const nextCod = typeof bodyRaw.codEnabled === 'boolean' ? (bodyRaw.codEnabled ? 1 : 0) : null;
+        const nextAdv = typeof bodyRaw.advancePaymentEnabled === 'boolean' ? (bodyRaw.advancePaymentEnabled ? 1 : 0) : null;
+        const nextShipFee = bodyRaw.shippingFlatFee !== undefined ? Math.max(0, Number(bodyRaw.shippingFlatFee || 0)) : null;
+        const nextFreeAbove = bodyRaw.freeShippingAbove !== undefined ? Math.max(0, Number(bodyRaw.freeShippingAbove || 0)) : null;
 
         await db.run(
           `UPDATE clients SET
+            business_name = COALESCE(?, business_name),
+            email = COALESCE(?, email),
+            password_hash = COALESCE(?, password_hash),
+            logo_url = COALESCE(?, logo_url),
+            frontend_theme = COALESCE(?, frontend_theme),
+            announcement_text = COALESCE(?, announcement_text),
+            about_us = COALESCE(?, about_us),
+            shipping_policy = COALESCE(?, shipping_policy),
+            refund_policy = COALESCE(?, refund_policy),
+            privacy_policy = COALESCE(?, privacy_policy),
+            terms_policy = COALESCE(?, terms_policy),
+            instagram_url = COALESCE(?, instagram_url),
+            youtube_url = COALESCE(?, youtube_url),
+            facebook_url = COALESCE(?, facebook_url),
+            cod_enabled = COALESCE(?, cod_enabled),
+            advance_payment_enabled = COALESCE(?, advance_payment_enabled),
+            shipping_flat_fee = COALESCE(?, shipping_flat_fee),
+            free_shipping_above = COALESCE(?, free_shipping_above),
             store_tagline = COALESCE(?, store_tagline),
             gstin = COALESCE(?, gstin),
             business_address = COALESCE(?, business_address),
@@ -674,6 +1107,18 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
             bank_ifsc = COALESCE(?, bank_ifsc),
             upi_id = COALESCE(?, upi_id)
           WHERE id = ?`,
+          nextBusinessName, nextEmail, nextPasswordHash, nextLogoUrl,
+          nextTheme,
+          body.announcementText ?? null,
+          body.aboutUs ?? null,
+          body.shippingPolicy ?? null,
+          body.refundPolicy ?? null,
+          body.privacyPolicy ?? null,
+          body.termsPolicy ?? null,
+          body.instagramUrl !== undefined ? sanitizeLogoUrl(body.instagramUrl) : null,
+          body.youtubeUrl !== undefined ? sanitizeLogoUrl(body.youtubeUrl) : null,
+          body.facebookUrl !== undefined ? sanitizeLogoUrl(body.facebookUrl) : null,
+          nextCod, nextAdv, nextShipFee, nextFreeAbove,
           body.storeTagline ?? null, body.gstin ?? null, body.businessAddress ?? null, body.pickupAddress ?? null,
           body.supportEmail ?? null, body.supportPhone ?? null, cleanDomain, domainStatus,
           body.bankAccountName ?? null, body.bankAccountNumber ?? null, body.bankIfsc ?? null, body.upiId ?? null, clientId
@@ -767,7 +1212,7 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         return json({ client: mapClientRow(updated, secrets) });
       }
 
-      // Products CRUD
+      // Products CRUD (with image upload to R2/local or URL)
       m = method === 'POST' ? matchPattern('/api/clients/:id/products', pathname) : null;
       if (m) {
         if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
@@ -775,14 +1220,46 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         if (!String(b.name || '').trim() || Number(b.price) <= 0) {
           return json({ error: 'Product name and positive price are required.' }, 400);
         }
+        const uploadedImg = await saveLogoDataUrl(typeof b.imageDataUrl === 'string' ? b.imageDataUrl : undefined, m.id, media);
+        const imageUrl = uploadedImg || sanitizeLogoUrl(typeof b.imageUrl === 'string' ? b.imageUrl : '');
         const prodId = randomId('prd');
         await db.run(
-          'INSERT INTO client_products (id, client_id, name, sku, category, price, compare_at_price, stock, description, is_published, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+          'INSERT INTO client_products (id, client_id, name, sku, category, price, compare_at_price, stock, description, image_url, is_published, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
           prodId, m.id, String(b.name).trim(), String(b.sku || `SKU-${randomDigits(1000, 9999)}`).trim(),
           String(b.category || 'General').trim(), Number(b.price), Number(b.compareAtPrice || 0),
-          Number(b.stock || 10), String(b.description || '').trim(), new Date().toISOString()
+          Number(b.stock || 10), String(b.description || '').trim(), imageUrl, new Date().toISOString()
         );
-        return json({ ok: true, id: prodId }, 201);
+        return json({ ok: true, id: prodId, imageUrl }, 201);
+      }
+
+      m = method === 'PATCH' ? matchPattern('/api/clients/:id/products/:prodId', pathname) : null;
+      if (m) {
+        if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
+        const b = await readJson<Record<string, unknown>>(request);
+        const uploadedImg = await saveLogoDataUrl(typeof b.imageDataUrl === 'string' ? b.imageDataUrl : undefined, m.id, media);
+        const nextImg = uploadedImg || (typeof b.imageUrl === 'string' ? sanitizeLogoUrl(b.imageUrl) : null);
+        await db.run(
+          `UPDATE client_products SET
+            name = COALESCE(?, name),
+            category = COALESCE(?, category),
+            price = COALESCE(?, price),
+            compare_at_price = COALESCE(?, compare_at_price),
+            stock = COALESCE(?, stock),
+            description = COALESCE(?, description),
+            image_url = COALESCE(?, image_url),
+            is_published = COALESCE(?, is_published)
+          WHERE id = ? AND client_id = ?`,
+          typeof b.name === 'string' && b.name.trim() ? b.name.trim() : null,
+          typeof b.category === 'string' && b.category.trim() ? b.category.trim() : null,
+          b.price !== undefined ? Number(b.price) : null,
+          b.compareAtPrice !== undefined ? Number(b.compareAtPrice) : null,
+          b.stock !== undefined ? Number(b.stock) : null,
+          typeof b.description === 'string' ? b.description.trim() : null,
+          nextImg,
+          typeof b.isPublished === 'boolean' ? (b.isPublished ? 1 : 0) : null,
+          m.prodId, m.id
+        );
+        return json({ ok: true });
       }
 
       m = method === 'DELETE' ? matchPattern('/api/clients/:id/products/:prodId', pathname) : null;
@@ -792,25 +1269,93 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         return json({ ok: true });
       }
 
-      // Homepage sections
+      // Homepage Builder Sections (All 7 types from imaginarygifts/website)
       m = method === 'POST' ? matchPattern('/api/clients/:id/sections', pathname) : null;
       if (m) {
         if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
-        const b = await readJson<Record<string, string>>(request);
-        if (!b.title?.trim()) return json({ error: 'Section title is required.' }, 400);
+        const b = await readJson<Record<string, unknown>>(request);
+        const sectionType = String(b.sectionType || 'banner');
+        const title = String(b.title || '').trim() || (sectionType === 'spacer' ? 'Spacer' : '');
+        if (!title) return json({ error: 'Section title is required.' }, 400);
         const max = (await db.get<{ m: number }>('SELECT COALESCE(MAX(sort_order), 0) as m FROM homepage_sections WHERE client_id = ?', m.id))?.m ?? 0;
         const secId = randomId('sec');
+        const configJson = JSON.stringify(b.config && typeof b.config === 'object' ? b.config : {});
         await db.run(
-          'INSERT INTO homepage_sections (id, client_id, section_type, title, subtitle, cta_label, is_visible, sort_order) VALUES (?, ?, ?, ?, ?, ?, 1, ?)',
-          secId, m.id, b.sectionType || 'banner', b.title.trim(), (b.subtitle || '').trim(), (b.ctaLabel || 'Explore').trim(), max + 1
+          'INSERT INTO homepage_sections (id, client_id, section_type, title, subtitle, cta_label, config_json, is_visible, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)',
+          secId, m.id, sectionType, title, String(b.subtitle || '').trim(), String(b.ctaLabel || 'Explore').trim(), configJson, max + 1
         );
         return json({ ok: true, id: secId }, 201);
+      }
+
+      m = method === 'PATCH' ? matchPattern('/api/clients/:id/sections/:secId', pathname) : null;
+      if (m) {
+        if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
+        const b = await readJson<Record<string, unknown>>(request);
+        await db.run(
+          `UPDATE homepage_sections SET
+            title = COALESCE(?, title),
+            subtitle = COALESCE(?, subtitle),
+            cta_label = COALESCE(?, cta_label),
+            config_json = COALESCE(?, config_json),
+            is_visible = COALESCE(?, is_visible),
+            sort_order = COALESCE(?, sort_order)
+          WHERE id = ? AND client_id = ?`,
+          typeof b.title === 'string' && b.title.trim() ? b.title.trim() : null,
+          typeof b.subtitle === 'string' ? b.subtitle.trim() : null,
+          typeof b.ctaLabel === 'string' ? b.ctaLabel.trim() : null,
+          b.config && typeof b.config === 'object' ? JSON.stringify(b.config) : null,
+          typeof b.isVisible === 'boolean' ? (b.isVisible ? 1 : 0) : null,
+          b.sortOrder !== undefined ? Number(b.sortOrder) : null,
+          m.secId, m.id
+        );
+        return json({ ok: true });
       }
 
       m = method === 'DELETE' ? matchPattern('/api/clients/:id/sections/:secId', pathname) : null;
       if (m) {
         if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
         await db.run('DELETE FROM homepage_sections WHERE id = ? AND client_id = ?', m.secId, m.id);
+        return json({ ok: true });
+      }
+
+      // Store Coupons CRUD
+      m = method === 'POST' ? matchPattern('/api/clients/:id/coupons', pathname) : null;
+      if (m) {
+        if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
+        const b = await readJson<Record<string, unknown>>(request);
+        const code = String(b.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        const title = String(b.title || code).trim();
+        const discountValue = Number(b.discountValue || 0);
+        if (!code || discountValue <= 0) return json({ error: 'Coupon code and positive discount value are required.' }, 400);
+        const cpnId = randomId('cpn');
+        await db.run(
+          'INSERT INTO client_coupons (id, client_id, code, title, discount_type, discount_value, min_order_amount, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)',
+          cpnId, m.id, code, title, b.discountType === 'flat' ? 'flat' : 'percent',
+          discountValue, Math.max(0, Number(b.minOrderAmount || 0)), new Date().toISOString()
+        );
+        return json({ ok: true, id: cpnId }, 201);
+      }
+
+      m = method === 'DELETE' ? matchPattern('/api/clients/:id/coupons/:couponId', pathname) : null;
+      if (m) {
+        if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
+        await db.run('DELETE FROM client_coupons WHERE id = ? AND client_id = ?', m.couponId, m.id);
+        return json({ ok: true });
+      }
+
+      // Store Reviews moderation
+      m = method === 'PATCH' ? matchPattern('/api/clients/:id/reviews/:reviewId', pathname) : null;
+      if (m) {
+        if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
+        const b = await readJson<{ isApproved?: boolean }>(request);
+        await db.run('UPDATE client_reviews SET is_approved = ? WHERE id = ? AND client_id = ?', b.isApproved ? 1 : 0, m.reviewId, m.id);
+        return json({ ok: true });
+      }
+
+      m = method === 'DELETE' ? matchPattern('/api/clients/:id/reviews/:reviewId', pathname) : null;
+      if (m) {
+        if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
+        await db.run('DELETE FROM client_reviews WHERE id = ? AND client_id = ?', m.reviewId, m.id);
         return json({ ok: true });
       }
 

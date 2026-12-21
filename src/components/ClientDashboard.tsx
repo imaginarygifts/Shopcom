@@ -9,6 +9,7 @@ import {
   Plug,
   Settings,
   ShoppingCart,
+  Tag,
   Trash2,
   Wallet,
   X,
@@ -16,9 +17,13 @@ import {
 import type {
   AccountingEntry,
   ClientAccount,
+  ClientCoupon,
   ClientOrder,
   ClientProduct,
+  ClientReview,
+  FrontendTheme,
   HomepageSection,
+  HomepageSectionType,
   Milestone,
   Plan,
   PlatformSettings,
@@ -26,12 +31,14 @@ import type {
 } from '../types';
 import { apiFetch, formatInr } from '../lib/api';
 
-type TabKey = 'overview' | 'store' | 'orders' | 'accounting' | 'wallet' | 'apis' | 'settings';
+type TabKey = 'overview' | 'store' | 'marketing' | 'orders' | 'accounting' | 'wallet' | 'apis' | 'settings';
 
 interface DashboardPayload {
   client: ClientAccount;
   products: ClientProduct[];
   sections: HomepageSection[];
+  coupons?: ClientCoupon[];
+  reviews?: ClientReview[];
   milestones: Milestone[];
   accounting: AccountingEntry[];
   transactions: WalletTransaction[];
@@ -44,6 +51,7 @@ interface ClientDashboardProps {
   clientId: string;
   plans: Plan[];
   onBackToWebsite: () => void;
+  onOpenStorefront: (subdomain: string) => void;
   onSignOut: () => void;
 }
 
@@ -52,6 +60,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   clientId,
   plans,
   onBackToWebsite,
+  onOpenStorefront,
   onSignOut,
 }) => {
   const [tab, setTab] = useState<TabKey>('overview');
@@ -60,13 +69,32 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Forms
+  // Products & 7-type Homepage Builder
   const [prodName, setProdName] = useState('');
   const [prodPrice, setProdPrice] = useState('');
+  const [prodCompare, setProdCompare] = useState('');
   const [prodStock, setProdStock] = useState('10');
   const [prodCat, setProdCat] = useState('General');
+  const [prodDesc, setProdDesc] = useState('');
+  const [prodImgUrl, setProdImgUrl] = useState('');
+  const [prodImgData, setProdImgData] = useState('');
+
+  const [secType, setSecType] = useState<HomepageSectionType>('banner');
   const [secTitle, setSecTitle] = useState('');
   const [secSubtitle, setSecSubtitle] = useState('');
+  const [secCta, setSecCta] = useState('Shop Now');
+  const [secBadge, setSecBadge] = useState('');
+  const [secImageUrl, setSecImageUrl] = useState('');
+  const [secMultiUrls, setSecMultiUrls] = useState('');
+  const [secHeight, setSecHeight] = useState('48');
+  const [secLimit, setSecLimit] = useState('8');
+
+  // Coupons
+  const [cpnCode, setCpnCode] = useState('');
+  const [cpnTitle, setCpnTitle] = useState('');
+  const [cpnType, setCpnType] = useState<'percent' | 'flat'>('percent');
+  const [cpnValue, setCpnValue] = useState('10');
+  const [cpnMin, setCpnMin] = useState('0');
 
   const [ordCust, setOrdCust] = useState('');
   const [ordPhone, setOrdPhone] = useState('');
@@ -90,6 +118,11 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   const [waPhoneId, setWaPhoneId] = useState('');
   const [waToken, setWaToken] = useState('');
 
+  const [businessName, setBusinessName] = useState('');
+  const [businessEmail, setBusinessEmail] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [logoDataUrl, setLogoDataUrl] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [customDomain, setCustomDomain] = useState('');
   const [pickupAddress, setPickupAddress] = useState('');
   const [gstin, setGstin] = useState('');
@@ -98,11 +131,44 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   const [bankIfsc, setBankIfsc] = useState('');
   const [upiId, setUpiId] = useState('');
 
+  const [frontendTheme, setFrontendTheme] = useState<FrontendTheme>('light');
+  const [announcementText, setAnnouncementText] = useState('');
+  const [aboutUs, setAboutUs] = useState('');
+  const [shippingPolicy, setShippingPolicy] = useState('');
+  const [refundPolicy, setRefundPolicy] = useState('');
+  const [privacyPolicy, setPrivacyPolicy] = useState('');
+  const [termsPolicy, setTermsPolicy] = useState('');
+  const [instagramUrl, setInstagramUrl] = useState('');
+  const [youtubeUrl, setYoutubeUrl] = useState('');
+  const [facebookUrl, setFacebookUrl] = useState('');
+  const [codEnabled, setCodEnabled] = useState(true);
+  const [advanceEnabled, setAdvanceEnabled] = useState(false);
+  const [shippingFee, setShippingFee] = useState('0');
+  const [freeShipAbove, setFreeShipAbove] = useState('999');
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await apiFetch<DashboardPayload>(`/api/clients/${clientId}/dashboard`, {}, token);
       setData(res);
+      setBusinessName(res.client.businessName || '');
+      setBusinessEmail(res.client.email || '');
+      setLogoUrl(res.client.logoUrl || '');
+      setLogoDataUrl('');
+      setFrontendTheme(res.client.frontendTheme === 'dark' ? 'dark' : 'light');
+      setAnnouncementText(res.client.announcementText || '');
+      setAboutUs(res.client.aboutUs || '');
+      setShippingPolicy(res.client.shippingPolicy || '');
+      setRefundPolicy(res.client.refundPolicy || '');
+      setPrivacyPolicy(res.client.privacyPolicy || '');
+      setTermsPolicy(res.client.termsPolicy || '');
+      setInstagramUrl(res.client.instagramUrl || '');
+      setYoutubeUrl(res.client.youtubeUrl || '');
+      setFacebookUrl(res.client.facebookUrl || '');
+      setCodEnabled(Boolean(res.client.codEnabled));
+      setAdvanceEnabled(Boolean(res.client.advancePaymentEnabled));
+      setShippingFee(String(res.client.shippingFlatFee ?? 0));
+      setFreeShipAbove(String(res.client.freeShippingAbove ?? 999));
       setCustomDomain(res.client.customDomain || '');
       setPickupAddress(res.client.pickupAddress || '');
       setGstin(res.client.gstin || '');
@@ -150,6 +216,8 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   }
 
   const { client, products, sections, milestones, accounting, transactions, orders, platformSettings } = data;
+  const coupons = data.coupons || [];
+  const reviews = data.reviews || [];
   const isTrial = client.billingStatus === 'trial';
   const debtorsDue = accounting.filter((a) => a.entryType === 'invoice_debtor' && a.status !== 'paid').reduce((s, a) => s + a.amount, 0);
   const creditorsDue = accounting.filter((a) => a.entryType === 'bill_creditor' && a.status !== 'paid').reduce((s, a) => s + a.amount, 0);
@@ -157,28 +225,48 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
     { key: 'overview', label: 'Overview', icon: <LayoutDashboard className="h-4 w-4" /> },
     { key: 'store', label: 'Products & Builder', icon: <Package className="h-4 w-4" /> },
+    { key: 'marketing', label: 'Coupons & Reviews', icon: <Tag className="h-4 w-4" /> },
     { key: 'orders', label: 'Orders', icon: <ShoppingCart className="h-4 w-4" /> },
     { key: 'accounting', label: 'Accounting', icon: <BookOpen className="h-4 w-4" /> },
     { key: 'wallet', label: 'Wallet & Payouts', icon: <Wallet className="h-4 w-4" /> },
     { key: 'apis', label: 'API Integrations', icon: <Plug className="h-4 w-4" /> },
-    { key: 'settings', label: 'Store & Bank', icon: <Settings className="h-4 w-4" /> },
+    { key: 'settings', label: 'Store & Theme', icon: <Settings className="h-4 w-4" /> },
   ];
 
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col justify-between p-4">
       <div>
-        <div className="px-2 pb-4 border-b border-slate-200">
-          <p className="font-display text-base font-bold text-slate-900">ShopCom</p>
-          <p className="mt-0.5 truncate text-xs text-slate-500">{client.businessName}</p>
+        <div className="px-2 pb-4 border-b border-slate-200 flex items-center gap-2.5">
+          {client.logoUrl && (
+            <img
+              src={client.logoUrl}
+              alt={`${client.businessName} logo`}
+              referrerPolicy="no-referrer"
+              className="h-8 w-8 rounded-lg border border-slate-200 object-contain bg-white p-0.5 shrink-0"
+            />
+          )}
+          <div className="min-w-0">
+            <p className="font-display text-base font-bold text-slate-900">ShopCom</p>
+            <p className="mt-0.5 truncate text-xs text-slate-500">{client.businessName}</p>
+          </div>
         </div>
 
         <button
           type="button"
+          onClick={() => onOpenStorefront(client.subdomain)}
+          className="mt-3 flex w-full items-center gap-2.5 rounded-lg bg-gradient-to-r from-[#ea580c] via-[#db2777] to-[#7c3aed] px-3 py-2 text-xs font-semibold text-white hover:opacity-95 cursor-pointer"
+        >
+          <ShoppingCart className="h-4 w-4" />
+          Open Live Storefront
+        </button>
+
+        <button
+          type="button"
           onClick={onBackToWebsite}
-          className="mt-3 flex w-full items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer"
+          className="mt-2 flex w-full items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer"
         >
           <Globe className="h-4 w-4 text-blue-700" />
-          Website Frontend
+          ShopCom Home
         </button>
 
         <nav className="mt-4 space-y-1">
@@ -380,7 +468,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
             </div>
           )}
 
-          {/* PRODUCTS & BUILDER */}
+          {/* PRODUCTS & 7-TYPE HOMEPAGE BUILDER */}
           {tab === 'store' && (
             <div className="space-y-6">
               <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
@@ -392,22 +480,59 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                       () =>
                         apiFetch(
                           `/api/clients/${clientId}/products`,
-                          { method: 'POST', body: JSON.stringify({ name: prodName, price: Number(prodPrice), stock: Number(prodStock), category: prodCat }) },
+                          {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              name: prodName,
+                              price: Number(prodPrice),
+                              compareAtPrice: Number(prodCompare || 0),
+                              stock: Number(prodStock),
+                              category: prodCat,
+                              description: prodDesc,
+                              imageUrl: prodImgUrl,
+                              imageDataUrl: prodImgData || undefined,
+                            }),
+                          },
                           token
                         ).then(() => {
                           setProdName('');
                           setProdPrice('');
+                          setProdCompare('');
+                          setProdDesc('');
+                          setProdImgUrl('');
+                          setProdImgData('');
                         }),
-                      'Product added to your store.'
+                      'Product added to your live storefront.'
                     );
                   }}
-                  className="grid grid-cols-1 gap-3 sm:grid-cols-5"
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-6"
                 >
                   <input required value={prodName} onChange={(e) => setProdName(e.target.value)} placeholder="Product Name" className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <input value={prodCat} onChange={(e) => setProdCat(e.target.value)} placeholder="Category" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   <input required type="number" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} placeholder="Price (₹)" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+                  <input type="number" value={prodCompare} onChange={(e) => setProdCompare(e.target.value)} placeholder="MRP (₹)" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
                   <input type="number" value={prodStock} onChange={(e) => setProdStock(e.target.value)} placeholder="Stock" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
-                  <button type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 cursor-pointer">
-                    Add Product
+                  <input value={prodDesc} onChange={(e) => setProdDesc(e.target.value)} placeholder="Short product description" className="sm:col-span-3 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                  <input type="url" value={prodImgUrl} onChange={(e) => setProdImgUrl(e.target.value)} placeholder="Image URL (https://...)" className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                  <label className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-center text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer">
+                    {prodImgData ? 'Photo Ready' : 'Upload Photo'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') setProdImgData(reader.result);
+                        };
+                        reader.readAsDataURL(file);
+                      }}
+                    />
+                  </label>
+                  <button type="submit" className="sm:col-span-6 rounded-lg bg-blue-700 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 cursor-pointer">
+                    Add Product to Storefront
                   </button>
                 </form>
 
@@ -417,7 +542,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                       <tr>
                         <th className="py-2 pr-4 font-medium">Product</th>
                         <th className="py-2 pr-4 font-medium">Category</th>
-                        <th className="py-2 pr-4 text-right font-medium">Price</th>
+                        <th className="py-2 pr-4 text-right font-medium">Price / MRP</th>
                         <th className="py-2 pr-4 text-right font-medium">Stock</th>
                         <th className="py-2 text-right font-medium">Action</th>
                       </tr>
@@ -425,9 +550,19 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                     <tbody className="divide-y divide-slate-100">
                       {products.map((p) => (
                         <tr key={p.id}>
-                          <td className="py-2.5 pr-4 font-semibold text-slate-900">{p.name}</td>
+                          <td className="py-2.5 pr-4 font-semibold text-slate-900">
+                            <div className="flex items-center gap-2.5">
+                              {p.imageUrl && (
+                                <img src={p.imageUrl} alt={p.name} referrerPolicy="no-referrer" className="h-9 w-9 rounded object-cover border border-slate-200 shrink-0" />
+                              )}
+                              <span>{p.name}</span>
+                            </div>
+                          </td>
                           <td className="py-2.5 pr-4 text-slate-600">{p.category}</td>
-                          <td className="py-2.5 pr-4 text-right font-mono tabular-nums">{formatInr(p.price)}</td>
+                          <td className="py-2.5 pr-4 text-right font-mono tabular-nums">
+                            {formatInr(p.price)}
+                            {p.compareAtPrice > p.price ? <span className="ml-1 text-slate-400 line-through">{formatInr(p.compareAtPrice)}</span> : null}
+                          </td>
                           <td className="py-2.5 pr-4 text-right font-mono tabular-nums">{p.stock}</td>
                           <td className="py-2.5 text-right">
                             <button
@@ -446,45 +581,216 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-                <h2 className="font-display text-base font-bold text-slate-900">Homepage Section Builder</h2>
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-base font-bold text-slate-900">7-Type Homepage Builder</h2>
+                  <button type="button" onClick={() => onOpenStorefront(client.subdomain)} className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer">
+                    Preview Storefront →
+                  </button>
+                </div>
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
+                    const config: Record<string, unknown> = {};
+                    if (secType === 'banner') {
+                      if (secBadge.trim()) config.badge = secBadge.trim();
+                      if (secImageUrl.trim()) config.imageUrl = secImageUrl.trim();
+                    }
+                    if (secType === 'productCarousel') config.limit = Number(secLimit || 8);
+                    if (secType === 'reviewCarousel') config.limit = Number(secLimit || 6);
+                    if (secType === 'spacer') config.height = Number(secHeight || 48);
+                    if (secType === 'imageCarousel') {
+                      config.autoPlay = true;
+                      config.slides = secMultiUrls
+                        .split('\n')
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .map((imageUrl) => ({ imageUrl, title: secTitle, subtitle: secSubtitle }));
+                    }
+                    if (secType === 'youtubeCarousel') {
+                      config.youtubeUrls = secMultiUrls
+                        .split('\n')
+                        .map((line) => line.trim())
+                        .filter(Boolean);
+                    }
+                    if (secType === 'heading') config.align = 'center';
+
                     act(
                       () =>
                         apiFetch(
                           `/api/clients/${clientId}/sections`,
-                          { method: 'POST', body: JSON.stringify({ sectionType: 'banner', title: secTitle, subtitle: secSubtitle, ctaLabel: 'Shop Now' }) },
+                          {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              sectionType: secType,
+                              title: secTitle || (secType === 'spacer' ? 'Spacer' : 'New Section'),
+                              subtitle: secSubtitle,
+                              ctaLabel: secCta,
+                              config,
+                            }),
+                          },
                           token
                         ).then(() => {
                           setSecTitle('');
                           setSecSubtitle('');
+                          setSecBadge('');
+                          setSecImageUrl('');
+                          setSecMultiUrls('');
                         }),
                       'Homepage section added.'
                     );
                   }}
-                  className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-4"
                 >
-                  <input required value={secTitle} onChange={(e) => setSecTitle(e.target.value)} placeholder="Section Headline" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                  <input value={secSubtitle} onChange={(e) => setSecSubtitle(e.target.value)} placeholder="Subtitle" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                  <button type="submit" className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer">
-                    Add Section
+                  <select value={secType} onChange={(e) => setSecType(e.target.value as HomepageSectionType)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium">
+                    <option value="banner">Banner Hero</option>
+                    <option value="heading">Heading Block</option>
+                    <option value="productCarousel">Product Carousel</option>
+                    <option value="imageCarousel">Image Slide Carousel</option>
+                    <option value="youtubeCarousel">YouTube Video Carousel</option>
+                    <option value="reviewCarousel">Customer Reviews Carousel</option>
+                    <option value="spacer">Vertical Spacer</option>
+                  </select>
+                  <input required={secType !== 'spacer'} value={secTitle} onChange={(e) => setSecTitle(e.target.value)} placeholder="Section Title" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                  <input value={secSubtitle} onChange={(e) => setSecSubtitle(e.target.value)} placeholder="Subtitle" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                  <input value={secCta} onChange={(e) => setSecCta(e.target.value)} placeholder="Button Label" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+
+                  {secType === 'banner' && (
+                    <>
+                      <input value={secBadge} onChange={(e) => setSecBadge(e.target.value)} placeholder="Badge (e.g. New Launch)" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                      <input type="url" value={secImageUrl} onChange={(e) => setSecImageUrl(e.target.value)} placeholder="Banner Image URL (https://...)" className="sm:col-span-3 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                    </>
+                  )}
+                  {(secType === 'imageCarousel' || secType === 'youtubeCarousel') && (
+                    <textarea
+                      rows={3}
+                      value={secMultiUrls}
+                      onChange={(e) => setSecMultiUrls(e.target.value)}
+                      placeholder={secType === 'youtubeCarousel' ? 'Paste YouTube URLs / Shorts (one per line)' : 'Paste image URLs (one per line)'}
+                      className="sm:col-span-4 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                    />
+                  )}
+                  {(secType === 'productCarousel' || secType === 'reviewCarousel') && (
+                    <input type="number" value={secLimit} onChange={(e) => setSecLimit(e.target.value)} placeholder="Max items (e.g. 8)" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono" />
+                  )}
+                  {secType === 'spacer' && (
+                    <input type="number" value={secHeight} onChange={(e) => setSecHeight(e.target.value)} placeholder="Height px (e.g. 48)" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono" />
+                  )}
+                  <button type="submit" className="sm:col-span-4 rounded-lg bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer">
+                    Add Section to Storefront Homepage
                   </button>
                 </form>
                 <div className="divide-y divide-slate-100 text-xs">
                   {sections.map((s) => (
                     <div key={s.id} className="py-2.5 flex items-center justify-between gap-4">
                       <div>
-                        <p className="font-semibold text-slate-900">{s.title}</p>
+                        <p className="font-semibold text-slate-900">
+                          <span className="mr-2 font-mono text-[10px] uppercase text-blue-700">{s.sectionType}</span>
+                          {s.title}
+                        </p>
                         <p className="text-slate-500">{s.subtitle}</p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => act(() => apiFetch(`/api/clients/${clientId}/sections/${s.id}`, { method: 'DELETE' }, token).then(() => undefined), 'Section removed.')}
-                        className="text-red-600 cursor-pointer"
-                      >
-                        Remove
+                      <div className="flex items-center gap-3 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            act(
+                              () => apiFetch(`/api/clients/${clientId}/sections/${s.id}`, { method: 'PATCH', body: JSON.stringify({ isVisible: !s.isVisible }) }, token).then(() => undefined),
+                              s.isVisible ? 'Section hidden.' : 'Section shown.'
+                            )
+                          }
+                          className="text-slate-600 hover:underline cursor-pointer"
+                        >
+                          {s.isVisible ? 'Hide' : 'Show'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => act(() => apiFetch(`/api/clients/${clientId}/sections/${s.id}`, { method: 'DELETE' }, token).then(() => undefined), 'Section removed.')}
+                          className="text-red-600 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* COUPONS & REVIEWS */}
+          {tab === 'marketing' && (
+            <div className="space-y-6">
+              <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                <h2 className="font-display text-base font-bold text-slate-900">Checkout Coupons ({coupons.length})</h2>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    act(
+                      () =>
+                        apiFetch(
+                          `/api/clients/${clientId}/coupons`,
+                          {
+                            method: 'POST',
+                            body: JSON.stringify({ code: cpnCode, title: cpnTitle || cpnCode, discountType: cpnType, discountValue: Number(cpnValue), minOrderAmount: Number(cpnMin || 0) }),
+                          },
+                          token
+                        ).then(() => {
+                          setCpnCode('');
+                          setCpnTitle('');
+                        }),
+                      'Coupon created for checkout.'
+                    );
+                  }}
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-6"
+                >
+                  <input required value={cpnCode} onChange={(e) => setCpnCode(e.target.value.toUpperCase())} placeholder="SAVE10" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono uppercase" />
+                  <input value={cpnTitle} onChange={(e) => setCpnTitle(e.target.value)} placeholder="Description" className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                  <select value={cpnType} onChange={(e) => setCpnType(e.target.value as 'percent' | 'flat')} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                    <option value="percent">% Off</option>
+                    <option value="flat">Flat ₹ Off</option>
+                  </select>
+                  <input required type="number" value={cpnValue} onChange={(e) => setCpnValue(e.target.value)} placeholder="Value" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono" />
+                  <input type="number" value={cpnMin} onChange={(e) => setCpnMin(e.target.value)} placeholder="Min Order ₹" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono" />
+                  <button type="submit" className="sm:col-span-6 rounded-lg bg-blue-700 py-2 text-xs font-semibold text-white cursor-pointer">
+                    Create Coupon
+                  </button>
+                </form>
+                <div className="divide-y divide-slate-100 text-xs">
+                  {coupons.map((c) => (
+                    <div key={c.id} className="py-2.5 flex items-center justify-between">
+                      <span>
+                        <span className="font-mono font-bold text-blue-700">{c.code}</span> · {c.title} (
+                        {c.discountType === 'flat' ? formatInr(c.discountValue) : `${c.discountValue}%`} off, min {formatInr(c.minOrderAmount)})
+                      </span>
+                      <button type="button" onClick={() => act(() => apiFetch(`/api/clients/${clientId}/coupons/${c.id}`, { method: 'DELETE' }, token).then(() => undefined), 'Coupon deleted.')} className="text-red-600 cursor-pointer">
+                        Delete
                       </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                <h2 className="font-display text-base font-bold text-slate-900">Customer Reviews ({reviews.length})</h2>
+                <div className="divide-y divide-slate-100 text-xs">
+                  {reviews.map((r) => (
+                    <div key={r.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-slate-900">{r.customerName} · {r.rating}/5 ★</p>
+                        <p className="text-slate-600">{r.comment}</p>
+                      </div>
+                      <div className="flex gap-3">
+                        <button
+                          type="button"
+                          onClick={() => act(() => apiFetch(`/api/clients/${clientId}/reviews/${r.id}`, { method: 'PATCH', body: JSON.stringify({ isApproved: !r.isApproved }) }, token).then(() => undefined), r.isApproved ? 'Review hidden.' : 'Review published.')}
+                          className="text-blue-700 hover:underline cursor-pointer"
+                        >
+                          {r.isApproved ? 'Hide' : 'Publish'}
+                        </button>
+                        <button type="button" onClick={() => act(() => apiFetch(`/api/clients/${clientId}/reviews/${r.id}`, { method: 'DELETE' }, token).then(() => undefined), 'Review deleted.')} className="text-red-600 cursor-pointer">
+                          Delete
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -819,16 +1125,126 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                   () =>
                     apiFetch(
                       `/api/clients/${clientId}/store-settings`,
-                      { method: 'PATCH', body: JSON.stringify({ customDomain, pickupAddress, gstin, bankAccountName: bankName, bankAccountNumber: bankAcct, bankIfsc: bankIfsc, upiId }) },
+                      {
+                        method: 'PATCH',
+                        body: JSON.stringify({
+                          businessName,
+                          email: businessEmail,
+                          logoUrl,
+                          logoDataUrl: logoDataUrl || undefined,
+                          newPassword: newPassword || undefined,
+                          frontendTheme,
+                          announcementText,
+                          aboutUs,
+                          shippingPolicy,
+                          refundPolicy,
+                          privacyPolicy,
+                          termsPolicy,
+                          instagramUrl,
+                          youtubeUrl,
+                          facebookUrl,
+                          codEnabled,
+                          advancePaymentEnabled: advanceEnabled,
+                          shippingFlatFee: Number(shippingFee || 0),
+                          freeShippingAbove: Number(freeShipAbove || 0),
+                          customDomain,
+                          pickupAddress,
+                          gstin,
+                          bankAccountName: bankName,
+                          bankAccountNumber: bankAcct,
+                          bankIfsc: bankIfsc,
+                          upiId,
+                        }),
+                      },
                       token
-                    ).then(() => setBankAcct('')),
-                  'Store & bank settings saved.'
+                    ).then(() => {
+                      setBankAcct('');
+                      setNewPassword('');
+                      setLogoDataUrl('');
+                    }),
+                  'Store, branding, login & bank settings saved.'
                 );
               }}
-              className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+              className="rounded-xl border border-slate-200 bg-white p-6 space-y-5"
             >
-              <h2 className="font-display text-base font-bold text-slate-900">Store, Domain &amp; Bank Settings</h2>
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">Store, Branding, Login &amp; Bank Settings</h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Dedicated Admin Login URL: <span className="font-mono text-blue-700">/site/{client.subdomain}/admin/login</span>
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3 sm:flex-row sm:items-center">
+                {logoDataUrl || logoUrl ? (
+                  <img
+                    src={logoDataUrl || logoUrl}
+                    alt="Brand logo"
+                    referrerPolicy="no-referrer"
+                    className="h-14 w-14 rounded-lg border border-slate-200 bg-white object-contain p-1 shrink-0"
+                  />
+                ) : (
+                  <div className="flex h-14 w-14 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-[10px] text-slate-400 shrink-0">
+                    No Logo
+                  </div>
+                )}
+                <div className="flex-1 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer">
+                      Upload New Logo
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === 'string') setLogoDataUrl(reader.result);
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                    </label>
+                    {(logoDataUrl || logoUrl) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLogoDataUrl('');
+                          setLogoUrl('');
+                        }}
+                        className="text-red-600 hover:underline cursor-pointer"
+                      >
+                        Remove Logo
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="url"
+                    value={logoUrl}
+                    onChange={(e) => {
+                      setLogoUrl(e.target.value);
+                      if (e.target.value) setLogoDataUrl('');
+                    }}
+                    placeholder="Or paste brand logo URL (https://...)"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-700 focus:outline-none"
+                  />
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
+                <div>
+                  <label className="font-medium text-slate-700">Business Name</label>
+                  <input value={businessName} onChange={(e) => setBusinessName(e.target.value)} required className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700">Business Email</label>
+                  <input type="email" value={businessEmail} onChange={(e) => setBusinessEmail(e.target.value)} required className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700">New Admin Secured Key / Password (optional)</label>
+                  <input type="password" minLength={6} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="Leave blank to keep current" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </div>
                 <div>
                   <label className="font-medium text-slate-700">Custom Domain (optional)</label>
                   <input value={customDomain} onChange={(e) => setCustomDomain(e.target.value)} placeholder="mybrand.in" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
@@ -857,6 +1273,46 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                   <label className="font-medium text-slate-700">UPI ID</label>
                   <input value={upiId} onChange={(e) => setUpiId(e.target.value)} placeholder="store@upi" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
                 </div>
+
+                {/* Storefront Theme, Running Note, Shipping & Policies */}
+                <div className="sm:col-span-2 border-t border-slate-200 pt-4">
+                  <h3 className="font-display text-sm font-bold text-slate-900 mb-3">Storefront Design, Shipping &amp; Policies</h3>
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700">Storefront Theme</label>
+                  <select value={frontendTheme} onChange={(e) => setFrontendTheme(e.target.value as FrontendTheme)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                    <option value="light">Warm Boutique Luxury (Light)</option>
+                    <option value="dark">Dark Premium (Onyx)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700">Running Announcement Bar</label>
+                  <input value={announcementText} onChange={(e) => setAnnouncementText(e.target.value)} placeholder="Free shipping above ₹999 · Use WELCOME10" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700">Flat Shipping Fee (₹)</label>
+                  <input type="number" value={shippingFee} onChange={(e) => setShippingFee(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700">Free Shipping Above (₹)</label>
+                  <input type="number" value={freeShipAbove} onChange={(e) => setFreeShipAbove(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+                </div>
+                <label className="flex items-center gap-2 text-slate-700">
+                  <input type="checkbox" checked={codEnabled} onChange={(e) => setCodEnabled(e.target.checked)} />
+                  Enable Cash on Delivery (COD)
+                </label>
+                <label className="flex items-center gap-2 text-slate-700">
+                  <input type="checkbox" checked={advanceEnabled} onChange={(e) => setAdvanceEnabled(e.target.checked)} />
+                  Enable Partial Advance Payment
+                </label>
+                <input type="url" value={instagramUrl} onChange={(e) => setInstagramUrl(e.target.value)} placeholder="Instagram URL" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                <input type="url" value={youtubeUrl} onChange={(e) => setYoutubeUrl(e.target.value)} placeholder="YouTube URL" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                <input type="url" value={facebookUrl} onChange={(e) => setFacebookUrl(e.target.value)} placeholder="Facebook URL" className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                <textarea rows={2} value={aboutUs} onChange={(e) => setAboutUs(e.target.value)} placeholder="About Us text" className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                <textarea rows={2} value={shippingPolicy} onChange={(e) => setShippingPolicy(e.target.value)} placeholder="Shipping Policy" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                <textarea rows={2} value={refundPolicy} onChange={(e) => setRefundPolicy(e.target.value)} placeholder="Refund Policy" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                <textarea rows={2} value={privacyPolicy} onChange={(e) => setPrivacyPolicy(e.target.value)} placeholder="Privacy Policy" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                <textarea rows={2} value={termsPolicy} onChange={(e) => setTermsPolicy(e.target.value)} placeholder="Terms & Conditions" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
               </div>
               <button type="submit" className="rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 cursor-pointer">
                 Save Settings

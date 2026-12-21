@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Globe, KeyRound, MessageSquare, Search, XCircle } from 'lucide-react';
-import type { Offer, Plan, SessionState, SubdomainCheck } from '../types';
+import { ArrowLeft, ArrowRight, CheckCircle2, Globe, KeyRound, MessageSquare, Search, Upload, XCircle } from 'lucide-react';
+import type { Offer, OnboardedInfo, Plan, SessionState, SubdomainCheck } from '../types';
 import { apiFetch, formatInr } from '../lib/api';
 
 interface CustomerLoginPageProps {
@@ -11,6 +11,7 @@ interface CustomerLoginPageProps {
   plans: Plan[];
   offers: Offer[];
   onAuthenticated: (session: SessionState) => void;
+  onOnboarded: (info: OnboardedInfo) => void;
   onBackHome: () => void;
   onGoAdminLogin: () => void;
 }
@@ -23,6 +24,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
   plans,
   offers,
   onAuthenticated,
+  onOnboarded,
   onBackHome,
   onGoAdminLogin,
 }) => {
@@ -48,6 +50,8 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
   const [subdomain, setSubdomain] = useState(initialSubdomain || '');
   const [customDomain, setCustomDomain] = useState('');
   const [offerCode, setOfferCode] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [logoDataUrl, setLogoDataUrl] = useState('');
   const [subCheck, setSubCheck] = useState<SubdomainCheck | null>(null);
   const [checkingSub, setCheckingSub] = useState(false);
 
@@ -152,27 +156,57 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
     }
   };
 
+  const handleLogoFile = (file: File | undefined) => {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setError('Upload a PNG, JPG, or WebP brand logo.');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setError('Brand logo must be under 2 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLogoDataUrl(reader.result);
+        setError('');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleLaunchRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError('');
     try {
-      const session = await apiFetch<SessionState>('/api/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          businessName,
-          ownerName,
-          email,
-          phone,
-          password,
-          planId,
-          mode,
-          subdomain: subdomain || businessName,
-          customDomain,
-          offerCode,
-        }),
+      const res = await apiFetch<SessionState & { subdomain: string; email: string; logoUrl?: string }>(
+        '/api/auth/register',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            businessName,
+            ownerName,
+            email,
+            phone,
+            password,
+            planId,
+            mode,
+            subdomain: subdomain || businessName,
+            customDomain,
+            offerCode,
+            logoUrl,
+            logoDataUrl,
+          }),
+        }
+      );
+      onOnboarded({
+        subdomain: res.subdomain,
+        businessName: res.displayName,
+        email: res.email || email,
+        logoUrl: res.logoUrl || logoDataUrl || logoUrl,
       });
-      onAuthenticated(session);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create your website.');
     } finally {
@@ -513,7 +547,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Create Password (6+ chars)"
+                    placeholder="Admin Secured Key (6+ chars)"
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-700 focus:outline-none"
                   />
                   <input
@@ -523,6 +557,53 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                     placeholder="Own domain (optional, e.g. mybrand.in)"
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-blue-700 focus:outline-none"
                   />
+                </div>
+
+                {/* Brand Logo Upload / URL */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <label className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer shrink-0 whitespace-nowrap">
+                      <Upload className="h-3.5 w-3.5 text-blue-700" />
+                      Upload Brand Logo
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => handleLogoFile(e.target.files?.[0])}
+                      />
+                    </label>
+                    <input
+                      type="url"
+                      value={logoUrl}
+                      onChange={(e) => {
+                        setLogoUrl(e.target.value);
+                        if (e.target.value) setLogoDataUrl('');
+                      }}
+                      placeholder="Or paste brand logo URL (https://...)"
+                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-blue-700 focus:outline-none"
+                    />
+                    {(logoDataUrl || logoUrl) && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <img
+                          src={logoDataUrl || logoUrl}
+                          alt="Logo preview"
+                          referrerPolicy="no-referrer"
+                          className="h-9 w-9 rounded border border-slate-200 bg-white object-contain p-0.5"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLogoDataUrl('');
+                            setLogoUrl('');
+                          }}
+                          className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">PNG, JPG, or WebP up to 2 MB. You can update it anytime inside your Admin Panel.</p>
                 </div>
 
                 {mode === 'paid' && (
@@ -545,7 +626,11 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                   disabled={busy}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-700 py-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
                 >
-                  {busy ? 'Creating your website...' : mode === 'trial' ? 'Launch 10-Day Free Trial Site' : 'Create & Activate Website'}
+                  {busy
+                    ? 'Onboarding your website...'
+                    : mode === 'trial'
+                      ? 'Onboard & Open Store Admin Login'
+                      : 'Onboard, Activate & Open Admin Login'}
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </form>

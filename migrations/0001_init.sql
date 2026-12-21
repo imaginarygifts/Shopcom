@@ -69,7 +69,22 @@ CREATE TABLE IF NOT EXISTS clients (
   bank_account_name TEXT NOT NULL DEFAULT '',
   bank_account_number TEXT NOT NULL DEFAULT '',
   bank_ifsc TEXT NOT NULL DEFAULT '',
-  upi_id TEXT NOT NULL DEFAULT ''
+  upi_id TEXT NOT NULL DEFAULT '',
+  logo_url TEXT NOT NULL DEFAULT '',
+  frontend_theme TEXT NOT NULL DEFAULT 'light',
+  announcement_text TEXT NOT NULL DEFAULT '',
+  about_us TEXT NOT NULL DEFAULT '',
+  shipping_policy TEXT NOT NULL DEFAULT '',
+  refund_policy TEXT NOT NULL DEFAULT '',
+  privacy_policy TEXT NOT NULL DEFAULT '',
+  terms_policy TEXT NOT NULL DEFAULT '',
+  instagram_url TEXT NOT NULL DEFAULT '',
+  youtube_url TEXT NOT NULL DEFAULT '',
+  facebook_url TEXT NOT NULL DEFAULT '',
+  cod_enabled INTEGER NOT NULL DEFAULT 1,
+  advance_payment_enabled INTEGER NOT NULL DEFAULT 0,
+  shipping_flat_fee REAL NOT NULL DEFAULT 0,
+  free_shipping_above REAL NOT NULL DEFAULT 999
 );
 
 CREATE TABLE IF NOT EXISTS client_secrets (
@@ -93,6 +108,7 @@ CREATE TABLE IF NOT EXISTS client_products (
   compare_at_price REAL NOT NULL DEFAULT 0,
   stock INTEGER NOT NULL DEFAULT 0,
   description TEXT NOT NULL DEFAULT '',
+  image_url TEXT NOT NULL DEFAULT '',
   is_published INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
@@ -105,6 +121,7 @@ CREATE TABLE IF NOT EXISTS homepage_sections (
   title TEXT NOT NULL,
   subtitle TEXT NOT NULL,
   cta_label TEXT NOT NULL,
+  config_json TEXT NOT NULL DEFAULT '{}',
   is_visible INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
@@ -190,12 +207,39 @@ CREATE TABLE IF NOT EXISTS otp_challenges (
   attempts INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS client_coupons (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  code TEXT NOT NULL,
+  title TEXT NOT NULL,
+  discount_type TEXT NOT NULL DEFAULT 'percent',
+  discount_value REAL NOT NULL,
+  min_order_amount REAL NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS client_reviews (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  product_id TEXT,
+  customer_name TEXT NOT NULL,
+  rating INTEGER NOT NULL,
+  comment TEXT NOT NULL,
+  is_approved INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_clients_subdomain ON clients(subdomain);
 CREATE INDEX IF NOT EXISTS idx_clients_custom_domain ON clients(custom_domain);
 CREATE INDEX IF NOT EXISTS idx_products_client ON client_products(client_id);
 CREATE INDEX IF NOT EXISTS idx_orders_client ON client_orders(client_id);
 CREATE INDEX IF NOT EXISTS idx_wallet_tx_client ON wallet_transactions(client_id);
 CREATE INDEX IF NOT EXISTS idx_accounting_client ON accounting_entries(client_id);
+CREATE INDEX IF NOT EXISTS idx_coupons_client ON client_coupons(client_id);
+CREATE INDEX IF NOT EXISTS idx_reviews_client ON client_reviews(client_id);
 
 -- Platform fee defaults
 INSERT OR IGNORE INTO system_config (key, value) VALUES
@@ -284,3 +328,12 @@ INSERT OR IGNORE INTO client_orders (id, client_id, order_number, customer_name,
 
 INSERT OR IGNORE INTO enquiries (id, client_id, name, phone, email, subject, message, status, created_at) VALUES
   ('enq_1', NULL, 'Siddharth Verma', '9833001122', 'siddharth@vermaexports.in', 'Full E-Commerce Inquiry', 'Need a 2-minute launch for our spice store with Shiprocket.', 'new', '2026-12-20T00:00:00.000Z');
+
+INSERT OR IGNORE INTO client_coupons (id, client_id, code, title, discount_type, discount_value, min_order_amount, is_active, created_at) VALUES
+  ('cpn_aroma_1', 'cli_aroma', 'WELCOME10', '10% off your first order', 'percent', 10, 499, 1, '2026-12-20T00:00:00.000Z'),
+  ('cpn_aroma_2', 'cli_aroma', 'FLAT150', 'Flat ₹150 off above ₹1,200', 'flat', 150, 1200, 1, '2026-12-20T00:00:00.000Z');
+
+INSERT OR IGNORE INTO client_reviews (id, client_id, product_id, customer_name, rating, comment, is_approved, created_at) VALUES
+  ('rev_aroma_1', 'cli_aroma', 'prd_1', 'Ananya D.', 5, 'Incredible aroma right out of the bag. Delivered in 2 days to Mumbai!', 1, '2026-12-20T00:00:00.000Z'),
+  ('rev_aroma_2', 'cli_aroma', 'prd_2', 'Vikram S.', 5, 'Smooth bold pour over with zero bitterness. Ordering again for sure.', 1, '2026-12-20T00:00:00.000Z'),
+  ('rev_aroma_3', 'cli_aroma', NULL, 'Priya N.', 4, 'Love the warm packaging and fast WhatsApp order tracking.', 1, '2026-12-20T00:00:00.000Z');

@@ -1,6 +1,46 @@
 export type ProductType = 'simple_catalogue' | 'full_ecommerce';
 
-export type AppRoute = 'home' | 'customer_login' | 'launch' | 'dashboard' | 'admin_login' | 'admin';
+export type AppRoute =
+  | 'home'
+  | 'customer_login'
+  | 'launch'
+  | 'dashboard'
+  | 'admin_login'
+  | 'admin'
+  | 'store_admin_login'
+  | 'storefront';
+
+export type FrontendTheme = 'light' | 'dark';
+
+export type HomepageSectionType =
+  | 'heading'
+  | 'banner'
+  | 'productCarousel'
+  | 'imageCarousel'
+  | 'youtubeCarousel'
+  | 'reviewCarousel'
+  | 'spacer';
+
+export interface HomepageSlide {
+  imageUrl: string;
+  title?: string;
+  subtitle?: string;
+  ctaLabel?: string;
+  ctaLink?: string;
+}
+
+export interface HomepageSectionConfig {
+  badge?: string;
+  imageUrl?: string;
+  ctaLink?: string;
+  limit?: number;
+  autoPlay?: boolean;
+  height?: number;
+  slides?: HomepageSlide[];
+  youtubeUrls?: string[];
+  category?: string;
+  align?: 'left' | 'center';
+}
 
 export interface SessionState {
   token: string;
@@ -8,6 +48,14 @@ export interface SessionState {
   clientId?: string;
   displayName: string;
   phone?: string;
+  subdomain?: string;
+}
+
+export interface OnboardedInfo {
+  subdomain: string;
+  businessName: string;
+  email: string;
+  logoUrl?: string;
 }
 
 export interface Plan {
@@ -95,6 +143,21 @@ export interface ClientAccount {
   bankAccountNumberMasked: string;
   bankIfsc: string;
   upiId: string;
+  logoUrl: string;
+  frontendTheme: FrontendTheme;
+  announcementText: string;
+  aboutUs: string;
+  shippingPolicy: string;
+  refundPolicy: string;
+  privacyPolicy: string;
+  termsPolicy: string;
+  instagramUrl: string;
+  youtubeUrl: string;
+  facebookUrl: string;
+  codEnabled: boolean;
+  advancePaymentEnabled: boolean;
+  shippingFlatFee: number;
+  freeShippingAbove: number;
 }
 
 export interface ClientProduct {
@@ -107,6 +170,7 @@ export interface ClientProduct {
   compareAtPrice: number;
   stock: number;
   description: string;
+  imageUrl: string;
   isPublished: boolean;
   createdAt: string;
 }
@@ -114,12 +178,73 @@ export interface ClientProduct {
 export interface HomepageSection {
   id: string;
   clientId: string;
-  sectionType: string;
+  sectionType: HomepageSectionType | string;
   title: string;
   subtitle: string;
   ctaLabel: string;
+  config: HomepageSectionConfig;
   isVisible: boolean;
   sortOrder: number;
+}
+
+export interface ClientCoupon {
+  id: string;
+  clientId: string;
+  code: string;
+  title: string;
+  discountType: 'percent' | 'flat';
+  discountValue: number;
+  minOrderAmount: number;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface ClientReview {
+  id: string;
+  clientId: string;
+  productId: string | null;
+  customerName: string;
+  rating: number;
+  comment: string;
+  isApproved: boolean;
+  createdAt: string;
+}
+
+export interface StorefrontTenant {
+  id: string;
+  businessName: string;
+  subdomain: string;
+  customDomain: string | null;
+  billingStatus: string;
+  storeTagline: string;
+  supportEmail: string;
+  supportPhone: string;
+  logoUrl: string;
+  frontendTheme: FrontendTheme;
+  announcementText: string;
+  aboutUs: string;
+  shippingPolicy: string;
+  refundPolicy: string;
+  privacyPolicy: string;
+  termsPolicy: string;
+  instagramUrl: string;
+  youtubeUrl: string;
+  facebookUrl: string;
+  codEnabled: boolean;
+  advancePaymentEnabled: boolean;
+  shippingFlatFee: number;
+  freeShippingAbove: number;
+  razorpayMode: string;
+  allowShopcomRazorpay: boolean;
+}
+
+export interface StorefrontPayload {
+  tenant: StorefrontTenant;
+  products: ClientProduct[];
+  categories: string[];
+  sections: HomepageSection[];
+  coupons: ClientCoupon[];
+  reviews: ClientReview[];
 }
 
 export interface Milestone {

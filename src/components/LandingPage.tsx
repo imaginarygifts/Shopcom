@@ -9,6 +9,7 @@ interface LandingPageProps {
   settings: PlatformSettings | null;
   session: SessionState | null;
   onStartLaunch: (opts: { planId?: string; mode?: 'trial' | 'paid'; subdomain?: string }) => void;
+  onOpenStorefront: (subdomain: string) => void;
   onGoCustomerLogin: () => void;
   onGoAdminLogin: () => void;
   onGoDashboard: () => void;
@@ -21,6 +22,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   settings,
   session,
   onStartLaunch,
+  onOpenStorefront,
   onGoCustomerLogin,
   onGoAdminLogin,
   onGoDashboard,
@@ -347,15 +349,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Complete shopping cart, checkout, order queue, SEO management, Razorpay payment gateway, Shiprocket AWB shipping, WhatsApp order notifications, and wallet payouts.
               </p>
             </div>
-            <div className="mt-6 flex items-center justify-between border-t border-slate-100 pt-4">
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
               <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">From ₹15,000 Yr 1 · ₹3,000/yr renewal</span>
-              <button
-                type="button"
-                onClick={() => onStartLaunch({ planId: 'plan_ecom_launch', mode: 'trial' })}
-                className="text-xs font-semibold text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Start Free Trial →
-              </button>
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => onOpenStorefront('aromacraft')}
+                  className="text-xs font-semibold text-slate-700 hover:text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Preview Live E-Commerce Demo →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onStartLaunch({ planId: 'plan_ecom_launch', mode: 'trial' })}
+                  className="text-xs font-semibold text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Start Free Trial →
+                </button>
+              </div>
             </div>
           </div>
         </div>

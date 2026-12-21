@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Globe, LayoutDashboard, LogOut, Menu, ShieldCheck, X } from 'lucide-react';
-import type { AppRoute, Offer, Plan, PlatformSettings, SessionState } from './types';
+import type { AppRoute, Offer, OnboardedInfo, Plan, PlatformSettings, SessionState } from './types';
 import { apiFetch } from './lib/api';
 import { LandingPage } from './components/LandingPage';
 import { CustomerLoginPage } from './components/CustomerLoginPage';
 import { AdminLoginPage } from './components/AdminLoginPage';
 import { ClientDashboard } from './components/ClientDashboard';
 import { OwnerDashboard } from './components/OwnerDashboard';
+import { StoreAdminLoginPage } from './components/StoreAdminLoginPage';
+import { EcommerceStorefront } from './components/EcommerceStorefront';
 
 interface CatalogResponse {
   plans: Plan[];
@@ -20,7 +22,7 @@ interface LaunchSeed {
   subdomain?: string;
 }
 
-const ROUTE_TO_PATH: Record<AppRoute, string> = {
+const ROUTE_TO_PATH: Record<Exclude<AppRoute, 'store_admin_login' | 'storefront'>, string> = {
   home: '/',
   customer_login: '/login',
   launch: '/launch',
@@ -29,18 +31,29 @@ const ROUTE_TO_PATH: Record<AppRoute, string> = {
   admin: '/admin',
 };
 
-function pathToRoute(pathname: string): AppRoute {
+function parsePath(pathname: string): { route: AppRoute; storeSubdomain?: string } {
   const clean = pathname.replace(/\/+$/, '') || '/';
-  if (clean === '/admin/login') return 'admin_login';
-  if (clean === '/admin') return 'admin';
-  if (clean === '/dashboard') return 'dashboard';
-  if (clean === '/launch') return 'launch';
-  if (clean === '/login') return 'customer_login';
-  return 'home';
+  const storeAdminMatch = clean.match(/^\/site\/([a-z0-9-]+)\/admin\/login$/i);
+  if (storeAdminMatch) {
+    return { route: 'store_admin_login', storeSubdomain: storeAdminMatch[1].toLowerCase() };
+  }
+  const storeMatch = clean.match(/^\/site\/([a-z0-9-]+)$/i);
+  if (storeMatch) {
+    return { route: 'storefront', storeSubdomain: storeMatch[1].toLowerCase() };
+  }
+  if (clean === '/admin/login') return { route: 'admin_login' };
+  if (clean === '/admin') return { route: 'admin' };
+  if (clean === '/dashboard') return { route: 'dashboard' };
+  if (clean === '/launch') return { route: 'launch' };
+  if (clean === '/login') return { route: 'customer_login' };
+  return { route: 'home' };
 }
 
 export default function App() {
-  const [route, setRoute] = useState<AppRoute>(() => pathToRoute(window.location.pathname));
+  const initialParsed = parsePath(window.location.pathname);
+  const [route, setRoute] = useState<AppRoute>(initialParsed.route);
+  const [storeSubdomain, setStoreSubdomain] = useState<string>(initialParsed.storeSubdomain || '');
+  const [onboardedInfo, setOnboardedInfo] = useState<OnboardedInfo | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
@@ -48,18 +61,33 @@ export default function App() {
   const [launchSeed, setLaunchSeed] = useState<LaunchSeed>({});
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const navigate = useCallback((next: AppRoute) => {
+  const navigate = useCallback((next: AppRoute, subdomainOverride?: string) => {
     setRoute(next);
     setMobileNavOpen(false);
-    const targetPath = ROUTE_TO_PATH[next];
+    let targetPath = '/';
+    if (next === 'store_admin_login') {
+      const slug = (subdomainOverride || storeSubdomain).toLowerCase();
+      setStoreSubdomain(slug);
+      targetPath = `/site/${slug}/admin/login`;
+    } else if (next === 'storefront') {
+      const slug = (subdomainOverride || storeSubdomain).toLowerCase();
+      setStoreSubdomain(slug);
+      targetPath = `/site/${slug}`;
+    } else {
+      targetPath = ROUTE_TO_PATH[next];
+    }
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, []);
+  }, [storeSubdomain]);
 
   useEffect(() => {
-    const onPopState = () => setRoute(pathToRoute(window.location.pathname));
+    const onPopState = () => {
+      const parsed = parsePath(window.location.pathname);
+      setRoute(parsed.route);
+      if (parsed.storeSubdomain) setStoreSubdomain(parsed.storeSubdomain);
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -90,6 +118,46 @@ export default function App() {
     navigate('home');
   }, [navigate]);
 
+  const handleOnboarded = useCallback(
+    (info: OnboardedInfo) => {
+      setOnboardedInfo(info);
+      navigate('store_admin_login', info.subdomain);
+    },
+    [navigate]
+  );
+
+  // Live Multi-Tenant Storefront (/site/:subdomain)
+  if (route === 'storefront' && storeSubdomain) {
+    return (
+      <EcommerceStorefront
+        subdomain={storeSubdomain}
+        onGoAdminLogin={(slug) => navigate('store_admin_login', slug)}
+        onBackShopCom={() => navigate('home')}
+      />
+    );
+  }
+
+  // Per-store Admin Login (/site/:subdomain/admin/login)
+  if (route === 'store_admin_login' && storeSubdomain) {
+    const isFresh = onboardedInfo?.subdomain === storeSubdomain;
+    return (
+      <StoreAdminLoginPage
+        subdomain={storeSubdomain}
+        justOnboarded={isFresh}
+        prefillEmail={isFresh ? onboardedInfo.email : undefined}
+        prefillBusinessName={isFresh ? onboardedInfo.businessName : undefined}
+        prefillLogoUrl={isFresh ? onboardedInfo.logoUrl : undefined}
+        onAuthenticated={(nextSession) => {
+          setSession(nextSession);
+          setOnboardedInfo(null);
+          navigate('dashboard');
+        }}
+        onOpenStorefront={(slug) => navigate('storefront', slug)}
+        onBackHome={() => navigate('home')}
+      />
+    );
+  }
+
   // Customer Login & 2-Minute Launch
   if (route === 'customer_login' || route === 'launch') {
     return (
@@ -104,6 +172,7 @@ export default function App() {
           setSession(nextSession);
           navigate(nextSession.role === 'owner' ? 'admin' : 'dashboard');
         }}
+        onOnboarded={handleOnboarded}
         onBackHome={() => navigate('home')}
         onGoAdminLogin={() => navigate('admin_login')}
       />
@@ -136,6 +205,7 @@ export default function App() {
             setSession(nextSession);
             navigate(nextSession.role === 'owner' ? 'admin' : 'dashboard');
           }}
+          onOnboarded={handleOnboarded}
           onBackHome={() => navigate('home')}
           onGoAdminLogin={() => navigate('admin_login')}
         />
@@ -147,6 +217,7 @@ export default function App() {
         token={session.token}
         clientId={session.clientId}
         plans={plans}
+        onOpenStorefront={(slug) => navigate('storefront', slug)}
         onBackToWebsite={() => navigate('home')}
         onSignOut={handleSignOut}
       />
@@ -184,6 +255,7 @@ export default function App() {
       settings={settings}
       session={session}
       onStartLaunch={handleStartLaunch}
+      onOpenStorefront={(slug) => navigate('storefront', slug)}
       onGoCustomerLogin={() => navigate('customer_login')}
       onGoAdminLogin={() => navigate('admin_login')}
       onGoDashboard={() => navigate('dashboard')}
