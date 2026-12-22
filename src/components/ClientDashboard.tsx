@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   BookOpen,
+  CheckCircle2,
+  Copy,
+  FolderPlus,
   Globe,
   LayoutDashboard,
   LogOut,
   Menu,
   Package,
   Plug,
+  RefreshCw,
   Settings,
   ShoppingCart,
   Tag,
@@ -17,6 +22,7 @@ import {
 import type {
   AccountingEntry,
   ClientAccount,
+  ClientCategory,
   ClientCoupon,
   ClientOrder,
   ClientProduct,
@@ -36,6 +42,7 @@ type TabKey = 'overview' | 'store' | 'marketing' | 'orders' | 'accounting' | 'wa
 interface DashboardPayload {
   client: ClientAccount;
   products: ClientProduct[];
+  categories?: ClientCategory[];
   sections: HomepageSection[];
   coupons?: ClientCoupon[];
   reviews?: ClientReview[];
@@ -51,6 +58,7 @@ interface ClientDashboardProps {
   clientId: string;
   plans: Plan[];
   onBackToWebsite: () => void;
+  onBackToPortal?: () => void;
   onOpenStorefront: (subdomain: string) => void;
   onSignOut: () => void;
 }
@@ -60,6 +68,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   clientId,
   plans,
   onBackToWebsite,
+  onBackToPortal,
   onOpenStorefront,
   onSignOut,
 }) => {
@@ -76,6 +85,12 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   const [prodStock, setProdStock] = useState('10');
   const [prodCat, setProdCat] = useState('General');
   const [prodDesc, setProdDesc] = useState('');
+  const [catName, setCatName] = useState('');
+  const [catImgUrl, setCatImgUrl] = useState('');
+  const [dnsBusy, setDnsBusy] = useState(false);
+  const [dnsMessage, setDnsMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
   const [prodImgUrl, setProdImgUrl] = useState('');
   const [prodImgData, setProdImgData] = useState('');
 
@@ -216,9 +231,36 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   }
 
   const { client, products, sections, milestones, accounting, transactions, orders, platformSettings } = data;
+  const categories = data.categories || [];
   const coupons = data.coupons || [];
   const reviews = data.reviews || [];
   const isTrial = client.billingStatus === 'trial';
+
+  const copyDnsValue = (key: string, value: string) => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(value).catch(() => {});
+    }
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600);
+  };
+
+  const handleVerifyDns = async () => {
+    setDnsBusy(true);
+    setDnsMessage(null);
+    try {
+      const res = await apiFetch<{ verified: boolean; message: string }>(
+        `/api/clients/${clientId}/domain/verify`,
+        { method: 'POST' },
+        token
+      );
+      setDnsMessage({ ok: res.verified, text: res.message });
+      await load();
+    } catch (err) {
+      setDnsMessage({ ok: false, text: err instanceof Error ? err.message : 'DNS check failed.' });
+    } finally {
+      setDnsBusy(false);
+    }
+  };
   const debtorsDue = accounting.filter((a) => a.entryType === 'invoice_debtor' && a.status !== 'paid').reduce((s, a) => s + a.amount, 0);
   const creditorsDue = accounting.filter((a) => a.entryType === 'bill_creditor' && a.status !== 'paid').reduce((s, a) => s + a.amount, 0);
 
@@ -259,6 +301,17 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
           <ShoppingCart className="h-4 w-4" />
           Open Live Storefront
         </button>
+
+        {onBackToPortal && (
+          <button
+            type="button"
+            onClick={onBackToPortal}
+            className="mt-2 flex w-full items-center gap-2.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4 text-blue-700" />
+            My Websites Portal
+          </button>
+        )}
 
         <button
           type="button"
@@ -471,6 +524,81 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
           {/* PRODUCTS & 7-TYPE HOMEPAGE BUILDER */}
           {tab === 'store' && (
             <div className="space-y-6">
+              {/* Store Categories CRUD */}
+              <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                <div className="flex items-center gap-2">
+                  <FolderPlus className="h-4 w-4 text-blue-700" />
+                  <h2 className="font-display text-base font-bold text-slate-900">Store Categories ({categories.length})</h2>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    act(
+                      () =>
+                        apiFetch(
+                          `/api/clients/${clientId}/categories`,
+                          {
+                            method: 'POST',
+                            body: JSON.stringify({ name: catName, imageUrl: catImgUrl }),
+                          },
+                          token
+                        ).then(() => {
+                          setCatName('');
+                          setCatImgUrl('');
+                        }),
+                      'Category added to your store.'
+                    );
+                  }}
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-4"
+                >
+                  <input
+                    required
+                    value={catName}
+                    onChange={(e) => setCatName(e.target.value)}
+                    placeholder="Category name (e.g. Gift Boxes)"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                  <input
+                    type="url"
+                    value={catImgUrl}
+                    onChange={(e) => setCatImgUrl(e.target.value)}
+                    placeholder="Category Image URL (optional)"
+                    className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                  <button type="submit" className="rounded-lg bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer">
+                    Add Category
+                  </button>
+                </form>
+                {categories.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {categories.map((cat) => (
+                      <div
+                        key={cat.id}
+                        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800"
+                      >
+                        {cat.imageUrl && (
+                          <img src={cat.imageUrl} alt={cat.name} referrerPolicy="no-referrer" className="h-4 w-4 rounded object-cover" />
+                        )}
+                        <span>{cat.name}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            act(
+                              () => apiFetch(`/api/clients/${clientId}/categories/${cat.id}`, { method: 'DELETE' }, token).then(() => undefined),
+                              'Category removed.'
+                            )
+                          }
+                          className="text-red-500 hover:text-red-700 cursor-pointer"
+                          title="Delete category"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
                 <h2 className="font-display text-base font-bold text-slate-900">Add Product ({products.length})</h2>
                 <form
@@ -508,7 +636,12 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                   className="grid grid-cols-1 gap-3 sm:grid-cols-6"
                 >
                   <input required value={prodName} onChange={(e) => setProdName(e.target.value)} placeholder="Product Name" className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                  <input value={prodCat} onChange={(e) => setProdCat(e.target.value)} placeholder="Category" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <input list="store-categories-list" value={prodCat} onChange={(e) => setProdCat(e.target.value)} placeholder="Category" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <datalist id="store-categories-list">
+                    {categories.map((cat) => (
+                      <option key={cat.id} value={cat.name} />
+                    ))}
+                  </datalist>
                   <input required type="number" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} placeholder="Price (₹)" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
                   <input type="number" value={prodCompare} onChange={(e) => setProdCompare(e.target.value)} placeholder="MRP (₹)" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
                   <input type="number" value={prodStock} onChange={(e) => setProdStock(e.target.value)} placeholder="Stock" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
@@ -1252,6 +1385,102 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                 <div>
                   <label className="font-medium text-slate-700">GSTIN</label>
                   <input value={gstin} onChange={(e) => setGstin(e.target.value)} placeholder="29ABCDE1234F1Z5" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
+                </div>
+
+                {/* GitHub-Style Custom Domain DNS Setup */}
+                <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-sm font-bold text-slate-900">Custom Domain DNS Settings (GitHub Pages style)</h3>
+                      <p className="text-[11px] text-slate-600">
+                        Your live subdomain <span className="font-mono font-semibold text-blue-700">{client.subdomain}.shopcom.in</span> works immediately. To connect your own domain, save it above, add either DNS record at your registrar, then click Verify DNS.
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-mono text-[10px] font-bold uppercase ${
+                        client.domainStatus === 'verified'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : client.domainStatus === 'pending_dns'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {client.domainStatus === 'verified' && <CheckCircle2 className="h-3 w-3" />}
+                      {client.domainStatus || 'subdomain_only'}
+                    </span>
+                  </div>
+
+                  {client.customDomain ? (
+                    <>
+                      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="border-b border-slate-200 bg-slate-100 text-slate-600">
+                            <tr>
+                              <th className="px-3 py-2 font-semibold">Type</th>
+                              <th className="px-3 py-2 font-semibold">Host / Name</th>
+                              <th className="px-3 py-2 font-semibold">Target / Value</th>
+                              <th className="px-3 py-2 text-right font-semibold">Copy</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 font-mono">
+                            <tr>
+                              <td className="px-3 py-2 font-bold text-blue-700">CNAME</td>
+                              <td className="px-3 py-2 text-slate-800">{client.customDomain}</td>
+                              <td className="px-3 py-2 text-slate-900">shopcom.in</td>
+                              <td className="px-3 py-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => copyDnsValue('cname', 'shopcom.in')}
+                                  className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 font-sans text-[10px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                  {copiedKey === 'cname' ? 'Copied' : 'Copy'}
+                                </button>
+                              </td>
+                            </tr>
+                            <tr>
+                              <td className="px-3 py-2 font-bold text-violet-700">TXT</td>
+                              <td className="px-3 py-2 text-slate-800">_shopcom.{client.customDomain}</td>
+                              <td className="px-3 py-2 text-slate-900 break-all">{client.dnsVerifyToken || 'Save settings to generate token'}</td>
+                              <td className="px-3 py-2 text-right">
+                                {client.dnsVerifyToken && (
+                                  <button
+                                    type="button"
+                                    onClick={() => copyDnsValue('txt', client.dnsVerifyToken || '')}
+                                    className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 font-sans text-[10px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                    {copiedKey === 'txt' ? 'Copied' : 'Copy'}
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={dnsBusy}
+                          onClick={handleVerifyDns}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${dnsBusy ? 'animate-spin' : ''}`} />
+                          {dnsBusy ? 'Checking DNS...' : 'Verify DNS Now'}
+                        </button>
+                        {dnsMessage && (
+                          <span className={`text-xs font-medium ${dnsMessage.ok ? 'text-emerald-700' : 'text-amber-800'}`}>
+                            {dnsMessage.text}
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      Enter your domain above (for example <span className="font-mono">mybrand.in</span>) and click <span className="font-semibold">Save Settings</span> to generate your CNAME &amp; TXT DNS records.
+                    </p>
+                  )}
                 </div>
                 <div className="sm:col-span-2">
                   <label className="font-medium text-slate-700">Shiprocket Pickup Address</label>

@@ -13,6 +13,12 @@ import {
   verifyPassword,
   type TokenPayload,
 } from './auth.ts';
+import {
+  buildStarterTemplateZip,
+  decodeBase64ToBytes,
+  extractIndexHtmlFromZip,
+  validateAndInspectTemplateZip,
+} from './templates.ts';
 
 export interface ApiContext {
   db: SqlDb;
@@ -77,6 +83,21 @@ const ALLOWED_LOGO_TYPES = new Map<string, string>([
 function sanitizeLogoUrl(raw?: string): string {
   const value = (raw || '').trim();
   if (!value) return '';
+  if (value.startsWith('/media/') || value.startsWith('/src/assets/') || value.startsWith('/assets/')) return value;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function sanitizeVideoUrl(raw?: string): string {
+  const value = (raw || '').trim();
+  if (!value) return '';
   if (value.startsWith('/media/')) return value;
   try {
     const parsed = new URL(value);
@@ -89,9 +110,73 @@ function sanitizeLogoUrl(raw?: string): string {
   return '';
 }
 
+function mapTemplateRow(row: Record<string, unknown>, linkedProductCount = 0) {
+  return {
+    id: String(row.id),
+    slug: String(row.slug),
+    name: String(row.name),
+    category: String(row.category || 'ecommerce'),
+    description: String(row.description || ''),
+    version: String(row.version || '1.0.0'),
+    previewImageUrl: String(row.preview_image_url || ''),
+    engine: String(row.engine || 'zip_static') === 'builtin_ecommerce' ? 'builtin_ecommerce' : 'zip_static',
+    zipMediaKey: String(row.zip_media_key || ''),
+    zipSizeBytes: Number(row.zip_size_bytes || 0),
+    fileCount: Number(row.file_count || 0),
+    manifest: parseJsonSafe<Record<string, unknown>>(row.manifest_json, {}),
+    isActive: Boolean(row.is_active),
+    linkedProductCount,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapProductRow(row: Record<string, unknown>, templateMap?: Map<string, Record<string, unknown>>) {
+  const tplId = row.template_id ? String(row.template_id) : null;
+  const tpl = tplId && templateMap ? templateMap.get(tplId) : undefined;
+  return {
+    id: String(row.id),
+    slug: String(row.slug),
+    name: String(row.name),
+    category: String(row.category || 'website'),
+    tagline: String(row.tagline || ''),
+    description: String(row.description || ''),
+    images: parseJsonSafe<string[]>(row.images_json, []),
+    videos: parseJsonSafe<Array<{ id: string; title: string; url: string; thumbnailUrl?: string }>>(row.videos_json, []),
+    features: parseJsonSafe<string[]>(row.features_json, []),
+    templateId: tplId,
+    templateSlug: tpl ? String(tpl.slug) : row.template_slug ? String(row.template_slug) : null,
+    templateName: tpl ? String(tpl.name) : row.template_name ? String(row.template_name) : null,
+    isActive: Boolean(row.is_active),
+    sortOrder: Number(row.sort_order || 0),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapPlanRow(p: Record<string, unknown>) {
+  const productId = String(p.product_id || p.product_type || 'simple_catalogue');
+  return {
+    id: String(p.id),
+    productId,
+    name: String(p.name),
+    productType: String(p.product_type || productId),
+    audience: String(p.audience || ''),
+    tagline: String(p.tagline || ''),
+    firstYearPrice: Number(p.first_year_price),
+    renewalPrice: Number(p.renewal_price),
+    storageLimitMb: Number(p.storage_limit_mb),
+    trafficLimitGb: Number(p.traffic_limit_gb),
+    trialDays: Number(p.trial_days || 10),
+    features: parseJsonSafe<string[]>(p.features_json, []),
+    isActive: Boolean(p.is_active),
+    sortOrder: Number(p.sort_order || 0),
+  };
+}
+
 async function saveLogoDataUrl(
   dataUrl: string | undefined,
-  clientId: string,
+  folderKey: string,
   media: MediaStore | undefined
 ): Promise<string | null> {
   if (!dataUrl || !media) return null;
@@ -104,7 +189,7 @@ async function saveLogoDataUrl(
   if (bin.length === 0 || bin.length > 2 * 1024 * 1024) return null;
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const key = `clients/${clientId}/logo_${Date.now()}.${ext}`;
+  const key = `clients/${folderKey}/img_${Date.now()}_${randomDigits(100, 999)}.${ext}`;
   await media.put(key, bytes, contentType);
   return `/media/${key}`;
 }
@@ -144,7 +229,10 @@ function mapClientRow(row: Record<string, unknown>, secrets?: Record<string, unk
     username: String(row.username),
     email: String(row.email),
     phone: String(row.phone),
+    userId: row.user_id ? String(row.user_id) : null,
     planId: String(row.plan_id),
+    productId: row.product_id ? String(row.product_id) : null,
+    templateId: row.template_id ? String(row.template_id) : null,
     planName: row.plan_name ? String(row.plan_name) : undefined,
     productType: row.product_type ? String(row.product_type) : undefined,
     billingStatus: String(row.billing_status),
@@ -154,6 +242,7 @@ function mapClientRow(row: Record<string, unknown>, secrets?: Record<string, unk
     subdomain: String(row.subdomain),
     customDomain: row.custom_domain ? String(row.custom_domain) : null,
     domainStatus: String(row.domain_status),
+    dnsVerifyToken: String(row.dns_verify_token || ''),
     storageUsedMb: Number(row.storage_used_mb),
     storageLimitMb: Number(row.storage_limit_mb),
     trafficUsedGb: Number(row.traffic_used_gb),
@@ -246,26 +335,64 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       });
     }
 
-    // Public catalog (ONLY the 2 products)
+    // Resolve real subdomain (e.g. sellfix.shopcom.in) or custom domain from Host header
+    if (method === 'GET' && pathname === '/api/public/resolve-host') {
+      const hostRaw = String(
+        url.searchParams.get('host') || request.headers.get('x-forwarded-host') || request.headers.get('host') || ''
+      )
+        .split(',')[0]
+        .trim()
+        .toLowerCase()
+        .replace(/:\d+$/, '');
+
+      if (!hostRaw || hostRaw === 'localhost' || hostRaw === '127.0.0.1' || hostRaw.endsWith('.run.app') || hostRaw.endsWith('.workers.dev')) {
+        return json({ mode: 'platform', host: hostRaw });
+      }
+      if (hostRaw === 'shopcom.in' || hostRaw === 'www.shopcom.in') {
+        return json({ mode: 'platform', host: hostRaw });
+      }
+      if (hostRaw.endsWith('.shopcom.in')) {
+        const sub = hostRaw.slice(0, -'.shopcom.in'.length);
+        if (sub && !RESERVED_SUBDOMAINS.has(sub) && !sub.includes('.')) {
+          const c = await db.get<{ subdomain: string; business_name: string }>(
+            'SELECT subdomain, business_name FROM clients WHERE subdomain = ?',
+            sub
+          );
+          if (c) {
+            return json({ mode: 'tenant', host: hostRaw, subdomain: c.subdomain, businessName: c.business_name });
+          }
+          return json({ mode: 'not_found', host: hostRaw, subdomain: sub });
+        }
+        return json({ mode: 'platform', host: hostRaw });
+      }
+      const byDomain = await db.get<{ subdomain: string; business_name: string }>(
+        'SELECT subdomain, business_name FROM clients WHERE lower(custom_domain) = ? OR lower(custom_domain) = ?',
+        hostRaw,
+        hostRaw.replace(/^www\./, '')
+      );
+      if (byDomain) {
+        return json({ mode: 'tenant', host: hostRaw, subdomain: byDomain.subdomain, businessName: byDomain.business_name });
+      }
+      return json({ mode: 'platform', host: hostRaw });
+    }
+
+    // Public catalog (Dynamic Products, linked Plans, Templates, Offers)
     if (method === 'GET' && pathname === '/api/public/catalog') {
+      const templateRows = await db.all<Record<string, unknown>>(
+        'SELECT * FROM website_templates WHERE is_active = 1 ORDER BY created_at ASC'
+      );
+      const templateMap = new Map(templateRows.map((t) => [String(t.id), t]));
+      const productRows = await db.all<Record<string, unknown>>(
+        'SELECT * FROM products WHERE is_active = 1 ORDER BY sort_order ASC, created_at ASC'
+      );
+      const products = productRows.map((p) => mapProductRow(p, templateMap));
       const planRows = await db.all<Record<string, unknown>>(
         'SELECT * FROM plans WHERE is_active = 1 ORDER BY sort_order ASC'
       );
-      const plans = planRows.map((p) => ({
-        id: String(p.id),
-        name: String(p.name),
-        productType: String(p.product_type),
-        audience: String(p.audience),
-        tagline: String(p.tagline),
-        firstYearPrice: Number(p.first_year_price),
-        renewalPrice: Number(p.renewal_price),
-        storageLimitMb: Number(p.storage_limit_mb),
-        trafficLimitGb: Number(p.traffic_limit_gb),
-        trialDays: Number(p.trial_days),
-        features: JSON.parse(String(p.features_json || '[]')) as string[],
-        isActive: Boolean(p.is_active),
-        sortOrder: Number(p.sort_order),
-      }));
+      const plans = planRows.map(mapPlanRow);
+      const templates = templateRows.map((t) =>
+        mapTemplateRow(t, products.filter((p) => p.templateId === String(t.id)).length)
+      );
 
       const offerRows = await db.all<Record<string, unknown>>('SELECT * FROM offers WHERE is_active = 1');
       const offers = offerRows.map((o) => ({
@@ -279,7 +406,91 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         validUntil: String(o.valid_until),
       }));
 
-      return json({ plans, offers, settings: await getPlatformSettings(db, env) });
+      return json({ products, plans, offers, templates, settings: await getPlatformSettings(db, env) });
+    }
+
+    // Public Template Live Preview metadata
+    const tplPubParams = method === 'GET' ? matchPattern('/api/public/templates/:slug', pathname) : null;
+    if (tplPubParams) {
+      const tpl = await db.get<Record<string, unknown>>(
+        'SELECT * FROM website_templates WHERE slug = ? OR id = ?',
+        tplPubParams.slug,
+        tplPubParams.slug
+      );
+      if (!tpl) return json({ error: 'Template not found.' }, 404);
+      return json({ template: mapTemplateRow(tpl) });
+    }
+
+    // Public Template Sandboxed HTML Preview (served with strict CSP for uploaded ZIP templates)
+    const tplHtmlParams = method === 'GET' ? matchPattern('/api/public/templates/:slug/preview-html', pathname) : null;
+    if (tplHtmlParams) {
+      const tpl = await db.get<Record<string, unknown>>(
+        'SELECT * FROM website_templates WHERE slug = ? OR id = ?',
+        tplHtmlParams.slug,
+        tplHtmlParams.slug
+      );
+      if (!tpl) return json({ error: 'Template not found.' }, 404);
+      if (String(tpl.zip_media_key || '') && media) {
+        const obj = await media.get(String(tpl.zip_media_key));
+        if (obj) {
+          const html = await extractIndexHtmlFromZip(new Uint8Array(obj.body));
+          if (html) {
+            return new Response(html, {
+              status: 200,
+              headers: {
+                'Content-Type': 'text/html; charset=utf-8',
+                'Content-Security-Policy': "default-src 'none'; img-src https: data:; style-src 'unsafe-inline' https:; font-src https: data:; script-src 'unsafe-inline';",
+                'X-Content-Type-Options': 'nosniff',
+              },
+            });
+          }
+        }
+      }
+      return new Response(
+        '<!doctype html><html><body style="font-family:system-ui;padding:40px;text-align:center;"><h2>No index.html found in this template ZIP</h2><p>Upload a ZIP containing an index.html file at the root to preview it here.</p></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      );
+    }
+
+    // Download Template Code as real ZIP (Admin-authenticated)
+    const tplDlParams = method === 'GET' ? matchPattern('/api/templates/:id/download', pathname) : null;
+    if (tplDlParams) {
+      const dlSession = await authenticateHeader(request.headers.get('authorization'), env);
+      if (!dlSession || dlSession.role !== 'owner') {
+        return json({ error: 'Admin authentication required to download template code.' }, 401);
+      }
+      const tpl = await db.get<Record<string, unknown>>('SELECT * FROM website_templates WHERE id = ?', tplDlParams.id);
+      if (!tpl) return json({ error: 'Template not found.' }, 404);
+      const safeName = cleanSubdomain(String(tpl.slug || tpl.name || 'template')) || 'template';
+      if (String(tpl.zip_media_key || '') && media) {
+        const obj = await media.get(String(tpl.zip_media_key));
+        if (obj) {
+          return new Response(obj.body, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/zip',
+              'Content-Disposition': `attachment; filename="${safeName}.zip"`,
+            },
+          });
+        }
+      }
+      const builtBytes = await buildStarterTemplateZip({
+        id: String(tpl.id),
+        slug: String(tpl.slug),
+        name: String(tpl.name),
+        category: String(tpl.category || 'ecommerce'),
+        description: String(tpl.description || ''),
+        version: String(tpl.version || '1.0.0'),
+        engine: String(tpl.engine || 'zip_static'),
+        manifest: parseJsonSafe<Record<string, unknown>>(tpl.manifest_json, {}),
+      });
+      return new Response(builtBytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${safeName}.zip"`,
+        },
+      });
     }
 
     // Live subdomain availability checker
@@ -372,7 +583,16 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         isPublished: Boolean(p.is_published),
         createdAt: String(p.created_at),
       }));
-      const categories = Array.from(new Set(products.map((p) => p.category).filter(Boolean)));
+      const catRows = await db.all<Record<string, unknown>>(
+        'SELECT name FROM client_categories WHERE client_id = ? ORDER BY sort_order ASC, name ASC',
+        cid
+      );
+      const categories = Array.from(
+        new Set([...catRows.map((c) => String(c.name)), ...products.map((p) => p.category)].filter(Boolean))
+      );
+      const tplRow = client.template_id
+        ? await db.get<Record<string, unknown>>('SELECT id, slug, engine FROM website_templates WHERE id = ?', String(client.template_id))
+        : undefined;
       const sectionRows = await db.all<Record<string, unknown>>(
         'SELECT * FROM homepage_sections WHERE client_id = ? AND is_visible = 1 ORDER BY sort_order ASC',
         cid
@@ -444,6 +664,9 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
           freeShippingAbove: Number(client.free_shipping_above ?? 999),
           razorpayMode: String(client.razorpay_mode || 'disabled'),
           allowShopcomRazorpay: Boolean(client.allow_shopcom_razorpay),
+          templateId: client.template_id ? String(client.template_id) : null,
+          templateEngine: tplRow ? (String(tplRow.engine) === 'builtin_ecommerce' ? 'builtin_ecommerce' : 'zip_static') : 'builtin_ecommerce',
+          templateSlug: tplRow ? String(tplRow.slug) : null,
         },
         products,
         categories,
@@ -626,23 +849,71 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       return json({ ok: true, id: enqId }, 201);
     }
 
-    // 2-Minute Launch Registration (Customer Signup + Plan + Subdomain)
+    // Live Email + Password Customer Signup (ShopCom Account owning 1+ websites)
+    if (method === 'POST' && pathname === '/api/auth/customer-signup') {
+      const body = await readJson<Record<string, string>>(request);
+      const fullName = (body.fullName || '').trim();
+      const email = (body.email || '').trim().toLowerCase();
+      const phone = body.phone ? normalizePhone(body.phone) : '';
+      const password = body.password || '';
+      if (!fullName || !email || !email.includes('@') || password.length < 6) {
+        return json({ error: 'Enter your name, a valid email address, and a password (6+ chars).' }, 400);
+      }
+      const existing = await db.get('SELECT id FROM customer_users WHERE lower(email) = ?', email);
+      if (existing) {
+        return json({ error: 'An account with this email already exists. Please sign in.' }, 409);
+      }
+      const userId = randomId('usr');
+      await db.run(
+        'INSERT INTO customer_users (id, full_name, email, phone, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        userId, fullName, email, phone, await hashPassword(password), new Date().toISOString()
+      );
+      const token = await createSessionToken(
+        { sub: userId, role: 'customer', userId, email, displayName: fullName, phone },
+        env
+      );
+      return json({ token, role: 'customer', userId, email, displayName: fullName, phone }, 201);
+    }
+
+    // Live Email + Password Customer Sign In
+    if (method === 'POST' && pathname === '/api/auth/customer-signin') {
+      const body = await readJson<{ email?: string; password?: string }>(request);
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!email || !password) {
+        return json({ error: 'Enter your email address and password.' }, 400);
+      }
+      const user = await db.get<{ id: string; full_name: string; email: string; phone: string; password_hash: string }>(
+        'SELECT id, full_name, email, phone, password_hash FROM customer_users WHERE lower(email) = ?',
+        email
+      );
+      if (!user || !(await verifyPassword(password, user.password_hash))) {
+        return json({ error: 'Invalid email or password.' }, 401);
+      }
+      const token = await createSessionToken(
+        { sub: user.id, role: 'customer', userId: user.id, email: user.email, displayName: user.full_name, phone: user.phone },
+        env
+      );
+      return json({ token, role: 'customer', userId: user.id, email: user.email, displayName: user.full_name, phone: user.phone });
+    }
+
+    // Website Onboarding (creates real <subdomain>.shopcom.in website linked to customer account & product template)
     if (method === 'POST' && pathname === '/api/auth/register') {
+      const existingSess = await authenticateHeader(request.headers.get('authorization'), env);
       const body = await readJson<Record<string, string>>(request);
       const businessName = (body.businessName || '').trim();
-      const ownerName = (body.ownerName || '').trim();
-      const email = (body.email || '').trim().toLowerCase();
-      const phone = normalizePhone(body.phone || '');
+      const ownerName = (body.ownerName || existingSess?.displayName || '').trim();
+      const email = (body.email || existingSess?.email || '').trim().toLowerCase();
+      const phone = normalizePhone(body.phone || existingSess?.phone || '');
       const password = body.password || '';
       const planId = (body.planId || '').trim();
       const mode = body.mode === 'paid' ? 'paid' : 'trial';
       const slug = cleanSubdomain(body.subdomain || businessName);
-      const customDomain = (body.customDomain || '').trim().toLowerCase() || null;
       const offerCode = (body.offerCode || '').trim().toUpperCase();
 
-      if (!businessName || !ownerName || !email || phone.length !== 10 || password.length < 6 || !planId) {
+      if (!businessName || !ownerName || !email || !email.includes('@') || phone.length !== 10 || password.length < 6 || !planId) {
         return json(
-          { error: 'Fill in business name, your name, email, 10-digit WhatsApp number, password (6+ chars), and plan.' },
+          { error: 'Fill in business name, your name, email, 10-digit WhatsApp number, Store Admin Secured Key (6+ chars), and plan.' },
           400
         );
       }
@@ -653,17 +924,33 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       const plan = await db.get<Record<string, unknown>>('SELECT * FROM plans WHERE id = ? AND is_active = 1', planId);
       if (!plan) return json({ error: 'Selected plan not found.' }, 404);
 
-      const baseUser = cleanSubdomain(body.username || email.split('@')[0] || slug).replace(/-/g, '') || slug;
-      const username = baseUser.slice(0, 24);
-      const dup = await db.get(
-        'SELECT id FROM clients WHERE subdomain = ? OR phone = ? OR lower(email) = ? OR username = ?',
-        slug,
-        phone,
-        email,
-        username
-      );
-      if (dup) {
-        return json({ error: 'That subdomain, WhatsApp number, or email is already registered.' }, 409);
+      const linkedProductId = String(plan.product_id || plan.product_type || '');
+      const product = await db.get<Record<string, unknown>>('SELECT * FROM products WHERE id = ?', linkedProductId);
+      const templateId = product?.template_id ? String(product.template_id) : null;
+
+      const subDup = await db.get('SELECT id FROM clients WHERE subdomain = ?', slug);
+      if (subDup) {
+        return json({ error: `Subdomain "${slug}.shopcom.in" is already taken. Try another name.` }, 409);
+      }
+
+      let baseUser = cleanSubdomain(body.username || slug).replace(/-/g, '') || slug;
+      let username = baseUser.slice(0, 24);
+      const userDup = await db.get('SELECT id FROM clients WHERE username = ?', username);
+      if (userDup) username = `${username.slice(0, 18)}${randomDigits(100, 999)}`;
+
+      // Link to logged-in ShopCom customer account, or find/create one by email
+      let userId: string | null = existingSess?.role === 'customer' ? existingSess.userId || null : null;
+      if (!userId) {
+        const matchedUser = await db.get<{ id: string }>('SELECT id FROM customer_users WHERE lower(email) = ?', email);
+        if (matchedUser) {
+          userId = matchedUser.id;
+        } else {
+          userId = randomId('usr');
+          await db.run(
+            'INSERT INTO customer_users (id, full_name, email, phone, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+            userId, ownerName, email, phone, await hashPassword(password), new Date().toISOString()
+          );
+        }
       }
 
       let billedAmount = Number(plan.first_year_price);
@@ -687,62 +974,49 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       const planRenewsAt = !isTrial ? new Date(Date.now() + 365 * 86400000).toISOString() : null;
       const uploadedLogo = await saveLogoDataUrl(body.logoDataUrl, clientId, media);
       const finalLogoUrl = uploadedLogo || sanitizeLogoUrl(body.logoUrl);
+      const dnsVerifyToken = `shopcom-verify-${randomId('dns')}`;
 
       await db.run(
         `INSERT INTO clients (
-          id, business_name, owner_name, username, email, phone, password_hash,
-          plan_id, billing_status, trial_ends_at, plan_renews_at, created_at,
-          subdomain, custom_domain, domain_status, storage_used_mb, storage_limit_mb,
+          id, user_id, business_name, owner_name, username, email, phone, password_hash,
+          plan_id, product_id, template_id, billing_status, trial_ends_at, plan_renews_at, created_at,
+          subdomain, custom_domain, domain_status, dns_verify_token, storage_used_mb, storage_limit_mb,
           traffic_used_gb, traffic_limit_gb, wallet_balance,
           allow_shopcom_razorpay, allow_shopcom_shiprocket, allow_shopcom_whatsapp,
           razorpay_mode, shiprocket_mode, whatsapp_mode,
-          support_email, support_phone, logo_url
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 12, ?, 0.1, ?, 0, 0, 0, 0, 'disabled', 'disabled', 'disabled', ?, ?, ?)`,
-        clientId,
-        businessName,
-        ownerName,
-        username,
-        email,
-        phone,
-        await hashPassword(password),
-        planId,
-        isTrial ? 'trial' : 'active',
-        trialEndsAt,
-        planRenewsAt,
-        now,
-        slug,
-        customDomain,
-        customDomain ? 'pending_dns' : 'subdomain_active',
-        Number(plan.storage_limit_mb),
-        Number(plan.traffic_limit_gb),
-        email,
-        phone,
-        finalLogoUrl
+          support_email, support_phone, logo_url, announcement_text
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'subdomain_active', ?, 0, ?, 0, ?, 0, 0, 0, 0, 'disabled', 'disabled', 'disabled', ?, ?, ?, ?)`,
+        clientId, userId, businessName, ownerName, username, email, phone,
+        await hashPassword(password), planId, product ? String(product.id) : null, templateId,
+        isTrial ? 'trial' : 'active', trialEndsAt, planRenewsAt, now,
+        slug, dnsVerifyToken,
+        Number(plan.storage_limit_mb), Number(plan.traffic_limit_gb),
+        email, phone, finalLogoUrl, `Welcome to ${businessName} — Shop online securely`
       );
 
       await db.run('INSERT INTO client_secrets (client_id) VALUES (?)', clientId);
       await db.run(
-        'INSERT INTO homepage_sections (id, client_id, section_type, title, subtitle, cta_label, is_visible, sort_order) VALUES (?, ?, ?, ?, ?, ?, 1, 1)',
-        randomId('sec'),
-        clientId,
-        'hero',
+        'INSERT INTO client_categories (id, client_id, name, slug, image_url, sort_order, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
+        randomId('cat'), clientId, 'Featured', 'featured', '', now
+      );
+      await db.run(
+        'INSERT INTO homepage_sections (id, client_id, section_type, title, subtitle, cta_label, config_json, is_visible, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)',
+        randomId('sec'), clientId, 'banner',
         `Welcome to ${businessName}`,
-        'Built in 2 minutes on ShopCom (shopcom.in).',
-        'View Products'
+        'Explore our latest products and order directly online.',
+        'Shop Now',
+        JSON.stringify({ badge: 'New Launch', ctaLink: 'shop' })
       );
       await db.run(
         'INSERT INTO milestones (id, client_id, title, phase, status, due_date, notes) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        randomId('ms'),
-        clientId,
+        randomId('ms'), clientId,
         isTrial ? '10-Day Trial Website Created' : `${plan.name} Activated`,
-        'Setup',
-        'completed',
-        now.slice(0, 10),
+        'Setup', 'completed', now.slice(0, 10),
         `Live at ${slug}.shopcom.in${isTrial ? ' · Trial active' : ` · First year ₹${billedAmount}`}`
       );
 
       const token = await createSessionToken(
-        { sub: clientId, role: 'client', clientId, displayName: businessName, phone },
+        { sub: clientId, role: 'client', clientId, userId: userId || undefined, displayName: businessName, phone, email },
         env
       );
 
@@ -751,6 +1025,7 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
           token,
           role: 'client',
           clientId,
+          userId,
           displayName: businessName,
           subdomain: slug,
           email,
@@ -763,60 +1038,46 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       );
     }
 
-    // Customer Login: WhatsApp OTP
+    // WhatsApp OTP (Live phase: strictly requires Meta WhatsApp Cloud API secrets — no demo OTP)
     if (method === 'POST' && pathname === '/api/auth/whatsapp/send-otp') {
+      if (!isWhatsappConfigured(env)) {
+        return json({ error: 'WhatsApp OTP login is not enabled yet. Please sign in with Email and Password.' }, 503);
+      }
       const body = await readJson<{ phone?: string }>(request);
       const phone = normalizePhone(String(body.phone || ''));
       if (phone.length !== 10) return json({ error: 'Enter a valid 10-digit WhatsApp number.' }, 400);
 
       const client = await db.get<{ id: string }>('SELECT id FROM clients WHERE phone = ?', phone);
       if (!client) {
-        return json(
-          { error: 'No customer account found for this number. Try demo 9876543210 or start a 10-day free trial.' },
-          404
-        );
+        return json({ error: 'No account found for this WhatsApp number.' }, 404);
       }
 
-      const liveWa = isWhatsappConfigured(env);
-      const otpCode = liveWa ? randomOtpCode() : '123456';
-      const expiresAt = Date.now() + (liveWa ? 5 : 15) * 60 * 1000;
-
+      const otpCode = randomOtpCode();
+      const expiresAt = Date.now() + 5 * 60 * 1000;
       await db.run(
         'INSERT OR REPLACE INTO otp_challenges (phone, otp_code, expires_at, attempts) VALUES (?, ?, ?, 0)',
-        phone,
-        otpCode,
-        expiresAt
+        phone, otpCode, expiresAt
       );
-
-      if (liveWa) {
-        const waRes = await fetch(
-          `https://graph.facebook.com/v20.0/${encodeURIComponent(env.WHATSAPP_PHONE_NUMBER_ID!)}/messages`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${env.WHATSAPP_ACCESS_TOKEN!}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              messaging_product: 'whatsapp',
-              to: `91${phone}`,
-              type: 'text',
-              text: { body: `Your ShopCom login OTP is ${otpCode}. Valid for 5 minutes.` },
-            }),
-          }
-        );
-        if (!waRes.ok) {
-          return json({ error: 'Unable to send WhatsApp OTP right now. Check WhatsApp Cloud API secrets.' }, 502);
+      const waRes = await fetch(
+        `https://graph.facebook.com/v20.0/${encodeURIComponent(env.WHATSAPP_PHONE_NUMBER_ID!)}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${env.WHATSAPP_ACCESS_TOKEN!}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: `91${phone}`,
+            type: 'text',
+            text: { body: `Your ShopCom login OTP is ${otpCode}. Valid for 5 minutes.` },
+          }),
         }
-        return json({ ok: true, mode: 'whatsapp_live', message: `OTP sent on WhatsApp to +91 ${phone}.` });
+      );
+      if (!waRes.ok) {
+        return json({ error: 'Unable to send WhatsApp OTP right now.' }, 502);
       }
-
-      return json({
-        ok: true,
-        mode: 'test_mode',
-        testOtpHint: otpCode,
-        message: `Test OTP mode active (WhatsApp API not connected yet). Use OTP ${otpCode}.`,
-      });
+      return json({ ok: true, mode: 'whatsapp_live', message: `OTP sent on WhatsApp to +91 ${phone}.` });
     }
 
     if (method === 'POST' && pathname === '/api/auth/whatsapp/verify-otp') {
@@ -950,6 +1211,114 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
     const session = await authenticateHeader(request.headers.get('authorization'), env);
 
     // ==========================================
+    // SHOPCOM CUSTOMER PORTAL ROUTES (MULTI-SITE)
+    // ==========================================
+    if (pathname.startsWith('/api/customer/')) {
+      if (!session || session.role !== 'customer' || !session.userId) {
+        return json({ error: 'Sign in with your ShopCom email account first.' }, 401);
+      }
+
+      if (method === 'GET' && pathname === '/api/customer/websites') {
+        const rows = await db.all<Record<string, unknown>>(
+          'SELECT c.*, p.name as plan_name, p.product_type FROM clients c LEFT JOIN plans p ON c.plan_id = p.id WHERE c.user_id = ? ORDER BY c.created_at DESC',
+          session.userId
+        );
+        return json({ websites: rows.map((r) => mapClientRow(r)) });
+      }
+
+      let cm = method === 'POST' ? matchPattern('/api/customer/websites/:id/open-admin', pathname) : null;
+      if (cm) {
+        const row = await db.get<Record<string, unknown>>(
+          'SELECT id, business_name, phone, email, subdomain FROM clients WHERE id = ? AND user_id = ?',
+          cm.id,
+          session.userId
+        );
+        if (!row) return json({ error: 'Website not found in your account.' }, 404);
+        const storeToken = await createSessionToken(
+          {
+            sub: String(row.id),
+            role: 'client',
+            clientId: String(row.id),
+            userId: session.userId,
+            email: String(row.email),
+            displayName: String(row.business_name),
+            phone: String(row.phone),
+          },
+          env
+        );
+        return json({
+          token: storeToken,
+          role: 'client',
+          clientId: String(row.id),
+          userId: session.userId,
+          email: String(row.email),
+          displayName: String(row.business_name),
+          phone: String(row.phone),
+          subdomain: String(row.subdomain),
+        });
+      }
+
+      cm = method === 'POST' ? matchPattern('/api/customer/websites/:id/upgrade', pathname) : null;
+      if (cm) {
+        const body = await readJson<{ planId?: string }>(request);
+        const row = await db.get<Record<string, unknown>>(
+          'SELECT * FROM clients WHERE id = ? AND user_id = ?',
+          cm.id,
+          session.userId
+        );
+        if (!row) return json({ error: 'Website not found in your account.' }, 404);
+        const planId = String(body.planId || row.plan_id);
+        const plan = await db.get<Record<string, unknown>>('SELECT * FROM plans WHERE id = ? AND is_active = 1', planId);
+        if (!plan) return json({ error: 'Plan not found.' }, 404);
+        const linkedProductId = String(plan.product_id || plan.product_type || '');
+        const product = await db.get<Record<string, unknown>>('SELECT id, template_id FROM products WHERE id = ?', linkedProductId);
+        const renewsAt = new Date(Date.now() + 365 * 86400000).toISOString();
+        await db.run(
+          "UPDATE clients SET plan_id = ?, product_id = COALESCE(?, product_id), template_id = COALESCE(?, template_id), billing_status = 'active', trial_ends_at = NULL, plan_renews_at = ?, storage_limit_mb = ?, traffic_limit_gb = ? WHERE id = ?",
+          planId,
+          product ? String(product.id) : null,
+          product?.template_id ? String(product.template_id) : null,
+          renewsAt,
+          Number(plan.storage_limit_mb),
+          Number(plan.traffic_limit_gb),
+          cm.id
+        );
+        const updated = (await db.get<Record<string, unknown>>(
+          'SELECT c.*, p.name as plan_name, p.product_type FROM clients c LEFT JOIN plans p ON c.plan_id = p.id WHERE c.id = ?',
+          cm.id
+        ))!;
+        return json({ website: mapClientRow(updated), paidAmount: Number(plan.first_year_price) });
+      }
+
+      // 3-step confirmed delete requiring exact subdomain match AND account password verification
+      cm = method === 'DELETE' ? matchPattern('/api/customer/websites/:id', pathname) : null;
+      if (cm) {
+        const body = await readJson<{ confirmStep?: number; confirmSubdomain?: string; password?: string }>(request);
+        if (Number(body.confirmStep) !== 3) {
+          return json({ error: 'Please complete all 3 confirmation steps to delete this website.' }, 400);
+        }
+        const website = await db.get<{ id: string; subdomain: string }>(
+          'SELECT id, subdomain FROM clients WHERE id = ? AND user_id = ?',
+          cm.id,
+          session.userId
+        );
+        if (!website) return json({ error: 'Website not found in your account.' }, 404);
+        if (cleanSubdomain(String(body.confirmSubdomain || '')) !== website.subdomain) {
+          return json({ error: `Type "${website.subdomain}" exactly to confirm deletion.` }, 400);
+        }
+        const user = await db.get<{ password_hash: string }>(
+          'SELECT password_hash FROM customer_users WHERE id = ?',
+          session.userId
+        );
+        if (!user || !(await verifyPassword(String(body.password || ''), user.password_hash))) {
+          return json({ error: 'Incorrect account password. Deletion cancelled.' }, 401);
+        }
+        await db.run('DELETE FROM clients WHERE id = ? AND user_id = ?', website.id, session.userId);
+        return json({ ok: true, deletedSubdomain: website.subdomain });
+      }
+    }
+
+    // ==========================================
     // CUSTOMER DASHBOARD ROUTES
     // ==========================================
     if (pathname.startsWith('/api/clients/')) {
@@ -965,6 +1334,10 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         );
         if (!row) return json({ error: 'Customer not found.' }, 404);
         const secrets = await db.get<Record<string, unknown>>('SELECT * FROM client_secrets WHERE client_id = ?', clientId);
+        const categories = (await db.all<Record<string, unknown>>('SELECT * FROM client_categories WHERE client_id = ? ORDER BY sort_order ASC, name ASC', clientId)).map((c) => ({
+          id: String(c.id), clientId: String(c.client_id), name: String(c.name), slug: String(c.slug),
+          imageUrl: String(c.image_url || ''), sortOrder: Number(c.sort_order || 0), createdAt: String(c.created_at),
+        }));
         const products = (await db.all<Record<string, unknown>>('SELECT * FROM client_products WHERE client_id = ? ORDER BY created_at DESC', clientId)).map((p) => ({
           id: p.id, clientId: p.client_id, name: p.name, sku: p.sku, category: p.category,
           price: Number(p.price), compareAtPrice: Number(p.compare_at_price || 0), stock: Number(p.stock || 0),
@@ -1011,6 +1384,7 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
 
         return json({
           client: mapClientRow(row, secrets),
+          categories,
           products,
           sections,
           coupons,
@@ -1210,6 +1584,85 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         );
         const updated = (await db.get<Record<string, unknown>>('SELECT c.*, p.name as plan_name, p.product_type FROM clients c LEFT JOIN plans p ON c.plan_id = p.id WHERE c.id = ?', clientId))!;
         return json({ client: mapClientRow(updated, secrets) });
+      }
+
+      // Store Categories CRUD
+      m = method === 'POST' ? matchPattern('/api/clients/:id/categories', pathname) : null;
+      if (m) {
+        if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
+        const b = await readJson<Record<string, unknown>>(request);
+        const name = String(b.name || '').trim();
+        if (!name) return json({ error: 'Category name is required.' }, 400);
+        const slug = cleanSubdomain(String(b.slug || name)) || 'category';
+        const uploadedImg = await saveLogoDataUrl(typeof b.imageDataUrl === 'string' ? b.imageDataUrl : undefined, m.id, media);
+        const imageUrl = uploadedImg || sanitizeLogoUrl(typeof b.imageUrl === 'string' ? b.imageUrl : '');
+        const catId = randomId('cat');
+        const max = (await db.get<{ m: number }>('SELECT COALESCE(MAX(sort_order), 0) as m FROM client_categories WHERE client_id = ?', m.id))?.m ?? 0;
+        await db.run(
+          'INSERT INTO client_categories (id, client_id, name, slug, image_url, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          catId, m.id, name, slug, imageUrl, max + 1, new Date().toISOString()
+        );
+        return json({ ok: true, id: catId }, 201);
+      }
+
+      m = method === 'DELETE' ? matchPattern('/api/clients/:id/categories/:catId', pathname) : null;
+      if (m) {
+        if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
+        await db.run('DELETE FROM client_categories WHERE id = ? AND client_id = ?', m.catId, m.id);
+        return json({ ok: true });
+      }
+
+      // Custom Domain DNS setup & verification (GitHub Pages style CNAME + TXT)
+      m = method === 'POST' ? matchPattern('/api/clients/:id/domain/verify', pathname) : null;
+      if (m) {
+        if (!canAccessClient(session, m.id)) return json({ error: 'Access denied.' }, 403);
+        const row = await db.get<{ custom_domain: string | null; dns_verify_token: string }>(
+          'SELECT custom_domain, dns_verify_token FROM clients WHERE id = ?',
+          m.id
+        );
+        if (!row || !row.custom_domain) {
+          return json({ error: 'Save your custom domain first before verifying DNS.' }, 400);
+        }
+        const token = row.dns_verify_token || `shopcom-verify-${randomId('dns')}`;
+        // Perform real DNS-over-HTTPS check against Cloudflare DNS when running on Worker/Node
+        let verified = false;
+        let note = 'DNS records checked. If you just added CNAME/TXT records, propagation can take 5–60 minutes.';
+        try {
+          const dom = row.custom_domain.toLowerCase();
+          const cnameRes = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(dom)}&type=CNAME`, {
+            headers: { Accept: 'application/dns-json' },
+          });
+          if (cnameRes.ok) {
+            const cnameData = (await cnameRes.json()) as { Answer?: Array<{ data: string }> };
+            const pointsToShopcom = (cnameData.Answer || []).some((a) =>
+              a.data.toLowerCase().includes('shopcom.in')
+            );
+            if (pointsToShopcom) {
+              verified = true;
+              note = `CNAME verified! ${dom} points to shopcom.in.`;
+            }
+          }
+          if (!verified) {
+            const txtRes = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(`_shopcom.${dom}`)}&type=TXT`, {
+              headers: { Accept: 'application/dns-json' },
+            });
+            if (txtRes.ok) {
+              const txtData = (await txtRes.json()) as { Answer?: Array<{ data: string }> };
+              if ((txtData.Answer || []).some((a) => a.data.includes(token))) {
+                verified = true;
+                note = `TXT ownership record verified for ${dom}!`;
+              }
+            }
+          }
+        } catch {
+          note = 'Could not reach DNS resolver right now. Check your CNAME/TXT records and try again.';
+        }
+        const nextStatus = verified ? 'verified' : 'pending_dns';
+        await db.run(
+          'UPDATE clients SET domain_status = ?, dns_verify_token = ? WHERE id = ?',
+          nextStatus, token, m.id
+        );
+        return json({ verified, domainStatus: nextStatus, dnsVerifyToken: token, message: note });
       }
 
       // Products CRUD (with image upload to R2/local or URL)
@@ -1509,12 +1962,14 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         const secretMap = new Map(secretsRows.map((s) => [String(s.client_id), s]));
         const clients = clientRows.map((r) => mapClientRow(r, secretMap.get(String(r.id))));
 
-        const plans = (await db.all<Record<string, unknown>>('SELECT * FROM plans ORDER BY sort_order ASC')).map((p) => ({
-          id: String(p.id), name: String(p.name), productType: String(p.product_type), audience: String(p.audience),
-          tagline: String(p.tagline), firstYearPrice: Number(p.first_year_price), renewalPrice: Number(p.renewal_price),
-          storageLimitMb: Number(p.storage_limit_mb), trafficLimitGb: Number(p.traffic_limit_gb), trialDays: Number(p.trial_days),
-          features: JSON.parse(String(p.features_json || '[]')) as string[], isActive: Boolean(p.is_active), sortOrder: Number(p.sort_order),
-        }));
+        const templateRows = await db.all<Record<string, unknown>>('SELECT * FROM website_templates ORDER BY created_at ASC');
+        const templateMap = new Map(templateRows.map((t) => [String(t.id), t]));
+        const productRows = await db.all<Record<string, unknown>>('SELECT * FROM products ORDER BY sort_order ASC, created_at ASC');
+        const products = productRows.map((p) => mapProductRow(p, templateMap));
+        const templates = templateRows.map((t) =>
+          mapTemplateRow(t, products.filter((p) => p.templateId === String(t.id)).length)
+        );
+        const plans = (await db.all<Record<string, unknown>>('SELECT * FROM plans ORDER BY sort_order ASC')).map(mapPlanRow);
         const offers = (await db.all<Record<string, unknown>>('SELECT * FROM offers')).map((o) => ({
           id: String(o.id), code: String(o.code), title: String(o.title), discountType: String(o.discount_type),
           discountValue: Number(o.discount_value), applicablePlanId: o.applicable_plan_id ? String(o.applicable_plan_id) : null,
@@ -1542,6 +1997,8 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
 
         return json({
           clients,
+          products,
+          templates,
           plans,
           offers,
           transactions,
@@ -1554,6 +2011,242 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
             ownerPasscodeEnvLocked: Boolean((env.OWNER_ADMIN_PASSCODE || '').trim()),
           },
         });
+      }
+
+      // Dynamic ShopCom Products CRUD (portfolio, booking, restaurant, catalogue, e-commerce, etc.)
+      if (method === 'POST' && pathname === '/api/owner/products') {
+        const b = await readJson<Record<string, unknown>>(request);
+        const name = String(b.name || '').trim();
+        if (!name) return json({ error: 'Product name is required.' }, 400);
+        const slug = cleanSubdomain(String(b.slug || name)) || `product-${randomDigits(100, 999)}`;
+        const id = cleanSubdomain(String(b.id || slug)).replace(/-/g, '_') || randomId('prod');
+        const dup = await db.get('SELECT id FROM products WHERE id = ? OR slug = ?', id, slug);
+        if (dup) return json({ error: 'A product with that name/slug already exists.' }, 409);
+        const rawImages = Array.isArray(b.images) ? b.images : [];
+        const cleanImages = rawImages.map((u) => sanitizeLogoUrl(String(u))).filter(Boolean);
+        if (typeof b.imageDataUrl === 'string' && b.imageDataUrl) {
+          const uploaded = await saveLogoDataUrl(b.imageDataUrl, `products_${id}`, media);
+          if (uploaded) cleanImages.push(uploaded);
+        }
+        const rawVideos = Array.isArray(b.videos) ? b.videos : [];
+        const cleanVideos = rawVideos
+          .map((v) => {
+            const obj = v as Record<string, unknown>;
+            const u = sanitizeVideoUrl(String(obj.url || ''));
+            if (!u) return null;
+            return {
+              id: String(obj.id || randomId('vid')),
+              title: String(obj.title || 'Demo Video').trim(),
+              url: u,
+              thumbnailUrl: sanitizeLogoUrl(String(obj.thumbnailUrl || '')),
+            };
+          })
+          .filter(Boolean);
+        const rawFeatures = Array.isArray(b.features) ? b.features : [];
+        const cleanFeatures = rawFeatures.map((f) => String(f || '').trim()).filter(Boolean);
+        const now = new Date().toISOString();
+        const maxSort = (await db.get<{ m: number }>('SELECT COALESCE(MAX(sort_order), 0) as m FROM products'))?.m ?? 0;
+        await db.run(
+          `INSERT INTO products (id, slug, name, category, tagline, description, images_json, videos_json, features_json, template_id, is_active, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, slug, name, String(b.category || 'website').trim(),
+          String(b.tagline || '').trim(), String(b.description || '').trim(),
+          JSON.stringify(cleanImages), JSON.stringify(cleanVideos), JSON.stringify(cleanFeatures),
+          b.templateId ? String(b.templateId) : null,
+          b.isActive === false ? 0 : 1,
+          b.sortOrder !== undefined ? Number(b.sortOrder) : maxSort + 1,
+          now, now
+        );
+        return json({ ok: true, id, slug }, 201);
+      }
+
+      let pm = method === 'PATCH' ? matchPattern('/api/owner/products/:id', pathname) : null;
+      if (pm) {
+        const existing = await db.get<Record<string, unknown>>('SELECT * FROM products WHERE id = ?', pm.id);
+        if (!existing) return json({ error: 'Product not found.' }, 404);
+        const b = await readJson<Record<string, unknown>>(request);
+        let nextImages: string[] | null = null;
+        if (Array.isArray(b.images)) {
+          nextImages = b.images.map((u) => sanitizeLogoUrl(String(u))).filter(Boolean);
+        }
+        if (typeof b.imageDataUrl === 'string' && b.imageDataUrl) {
+          const uploaded = await saveLogoDataUrl(b.imageDataUrl, `products_${pm.id}`, media);
+          if (uploaded) {
+            nextImages = [...(nextImages ?? parseJsonSafe<string[]>(existing.images_json, [])), uploaded];
+          }
+        }
+        let nextVideosJson: string | null = null;
+        if (Array.isArray(b.videos)) {
+          const cleanVideos = b.videos
+            .map((v) => {
+              const obj = v as Record<string, unknown>;
+              const u = sanitizeVideoUrl(String(obj.url || ''));
+              if (!u) return null;
+              return {
+                id: String(obj.id || randomId('vid')),
+                title: String(obj.title || 'Demo Video').trim(),
+                url: u,
+                thumbnailUrl: sanitizeLogoUrl(String(obj.thumbnailUrl || '')),
+              };
+            })
+            .filter(Boolean);
+          nextVideosJson = JSON.stringify(cleanVideos);
+        }
+        const nextFeaturesJson = Array.isArray(b.features)
+          ? JSON.stringify(b.features.map((f) => String(f || '').trim()).filter(Boolean))
+          : null;
+        await db.run(
+          `UPDATE products SET
+            name = COALESCE(?, name),
+            category = COALESCE(?, category),
+            tagline = COALESCE(?, tagline),
+            description = COALESCE(?, description),
+            images_json = COALESCE(?, images_json),
+            videos_json = COALESCE(?, videos_json),
+            features_json = COALESCE(?, features_json),
+            template_id = ?,
+            is_active = COALESCE(?, is_active),
+            sort_order = COALESCE(?, sort_order),
+            updated_at = ?
+           WHERE id = ?`,
+          typeof b.name === 'string' && b.name.trim() ? b.name.trim() : null,
+          typeof b.category === 'string' ? b.category.trim() : null,
+          typeof b.tagline === 'string' ? b.tagline.trim() : null,
+          typeof b.description === 'string' ? b.description.trim() : null,
+          nextImages ? JSON.stringify(nextImages) : null,
+          nextVideosJson,
+          nextFeaturesJson,
+          b.templateId !== undefined ? (b.templateId ? String(b.templateId) : null) : (existing.template_id ? String(existing.template_id) : null),
+          typeof b.isActive === 'boolean' ? (b.isActive ? 1 : 0) : null,
+          b.sortOrder !== undefined ? Number(b.sortOrder) : null,
+          new Date().toISOString(),
+          pm.id
+        );
+        return json({ ok: true });
+      }
+
+      pm = method === 'DELETE' ? matchPattern('/api/owner/products/:id', pathname) : null;
+      if (pm) {
+        await db.run('DELETE FROM products WHERE id = ?', pm.id);
+        return json({ ok: true });
+      }
+
+      // Website Templates CRUD + ZIP Upload
+      if (method === 'POST' && pathname === '/api/owner/templates') {
+        const b = await readJson<Record<string, unknown>>(request);
+        const name = String(b.name || '').trim();
+        if (!name) return json({ error: 'Template name is required.' }, 400);
+        const slug = cleanSubdomain(String(b.slug || name)) || `tpl-${randomDigits(100, 999)}`;
+        const dup = await db.get('SELECT id FROM website_templates WHERE slug = ?', slug);
+        if (dup) return json({ error: 'A template with that slug already exists.' }, 409);
+
+        const id = randomId('tpl');
+        const uploadedPreview = await saveLogoDataUrl(
+          typeof b.previewImageDataUrl === 'string' ? b.previewImageDataUrl : undefined,
+          `templates_${id}`,
+          media
+        );
+        const previewImageUrl = uploadedPreview || sanitizeLogoUrl(typeof b.previewImageUrl === 'string' ? b.previewImageUrl : '');
+        let zipMediaKey = '';
+        let zipSizeBytes = 0;
+        let fileCount = 0;
+        let manifest: Record<string, unknown> = {};
+
+        if (typeof b.zipBase64 === 'string' && b.zipBase64.trim()) {
+          if (!media) return json({ error: 'Media storage is not configured to store template ZIPs.' }, 503);
+          const rawBytes = decodeBase64ToBytes(b.zipBase64);
+          const inspected = await validateAndInspectTemplateZip(rawBytes);
+          zipMediaKey = `templates/${id}_${slug}.zip`;
+          await media.put(zipMediaKey, inspected.bytes, 'application/zip');
+          zipSizeBytes = inspected.bytes.byteLength;
+          fileCount = inspected.fileCount;
+          manifest = inspected.manifest;
+        }
+
+        const now = new Date().toISOString();
+        await db.run(
+          `INSERT INTO website_templates (id, slug, name, category, description, version, preview_image_url, engine, zip_media_key, zip_size_bytes, file_count, manifest_json, is_active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          id, slug, name, String(b.category || 'ecommerce').trim(),
+          String(b.description || '').trim(), String(b.version || '1.0.0').trim(),
+          previewImageUrl, 'zip_static', zipMediaKey, zipSizeBytes, fileCount,
+          JSON.stringify(manifest), now, now
+        );
+        return json({ ok: true, id, slug, fileCount, zipSizeBytes }, 201);
+      }
+
+      pm = method === 'PATCH' ? matchPattern('/api/owner/templates/:id', pathname) : null;
+      if (pm) {
+        const existing = await db.get<Record<string, unknown>>('SELECT * FROM website_templates WHERE id = ?', pm.id);
+        if (!existing) return json({ error: 'Template not found.' }, 404);
+        const b = await readJson<Record<string, unknown>>(request);
+        const uploadedPreview = await saveLogoDataUrl(
+          typeof b.previewImageDataUrl === 'string' ? b.previewImageDataUrl : undefined,
+          `templates_${pm.id}`,
+          media
+        );
+        const previewImageUrl = uploadedPreview || (typeof b.previewImageUrl === 'string' ? sanitizeLogoUrl(b.previewImageUrl) : null);
+
+        let zipMediaKey: string | null = null;
+        let zipSizeBytes: number | null = null;
+        let fileCount: number | null = null;
+        let manifestJson: string | null = null;
+
+        if (typeof b.zipBase64 === 'string' && b.zipBase64.trim()) {
+          if (!media) return json({ error: 'Media storage is not configured to store template ZIPs.' }, 503);
+          const rawBytes = decodeBase64ToBytes(b.zipBase64);
+          const inspected = await validateAndInspectTemplateZip(rawBytes);
+          zipMediaKey = `templates/${pm.id}_${String(existing.slug)}_${Date.now()}.zip`;
+          await media.put(zipMediaKey, inspected.bytes, 'application/zip');
+          zipSizeBytes = inspected.bytes.byteLength;
+          fileCount = inspected.fileCount;
+          manifestJson = JSON.stringify(inspected.manifest);
+        }
+
+        await db.run(
+          `UPDATE website_templates SET
+            name = COALESCE(?, name),
+            category = COALESCE(?, category),
+            description = COALESCE(?, description),
+            version = COALESCE(?, version),
+            preview_image_url = COALESCE(?, preview_image_url),
+            zip_media_key = COALESCE(?, zip_media_key),
+            zip_size_bytes = COALESCE(?, zip_size_bytes),
+            file_count = COALESCE(?, file_count),
+            manifest_json = COALESCE(?, manifest_json),
+            is_active = COALESCE(?, is_active),
+            updated_at = ?
+           WHERE id = ?`,
+          typeof b.name === 'string' && b.name.trim() ? b.name.trim() : null,
+          typeof b.category === 'string' ? b.category.trim() : null,
+          typeof b.description === 'string' ? b.description.trim() : null,
+          typeof b.version === 'string' && b.version.trim() ? b.version.trim() : null,
+          previewImageUrl,
+          zipMediaKey,
+          zipSizeBytes,
+          fileCount,
+          manifestJson,
+          typeof b.isActive === 'boolean' ? (b.isActive ? 1 : 0) : null,
+          new Date().toISOString(),
+          pm.id
+        );
+        return json({ ok: true });
+      }
+
+      pm = method === 'DELETE' ? matchPattern('/api/owner/templates/:id', pathname) : null;
+      if (pm) {
+        const existing = await db.get<{ engine: string; zip_media_key: string }>(
+          'SELECT engine, zip_media_key FROM website_templates WHERE id = ?', pm.id
+        );
+        if (!existing) return json({ error: 'Template not found.' }, 404);
+        if (existing.engine === 'builtin_ecommerce') {
+          return json({ error: 'The built-in Full E-Commerce template cannot be deleted.' }, 400);
+        }
+        if (existing.zip_media_key && media) {
+          await media.delete(existing.zip_media_key).catch(() => {});
+        }
+        await db.run('DELETE FROM website_templates WHERE id = ?', pm.id);
+        return json({ ok: true });
       }
 
       if (method === 'POST' && pathname === '/api/owner/clients') {
@@ -1674,15 +2367,22 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         const b = await readJson<Record<string, unknown>>(request);
         if (!String(b.name || '').trim()) return json({ error: 'Plan name required.' }, 400);
         const pId = b.id ? String(b.id) : randomId('plan');
+        const productId = String(b.productId || b.productType || 'simple_catalogue');
+        const features = Array.isArray(b.features)
+          ? b.features.map((f) => String(f || '').trim()).filter(Boolean)
+          : ['Free *.shopcom.in subdomain', 'Custom domain DNS support', 'Full Admin dashboard'];
+        const maxSort = (await db.get<{ m: number }>('SELECT COALESCE(MAX(sort_order), 0) as m FROM plans'))?.m ?? 0;
         await db.run(
-          'INSERT OR REPLACE INTO plans (id, name, product_type, audience, tagline, first_year_price, renewal_price, storage_limit_mb, traffic_limit_gb, trial_days, features_json, is_active, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 10, ?, 1, 9)',
-          pId, String(b.name).trim(),
-          b.productType === 'full_ecommerce' ? 'full_ecommerce' : 'simple_catalogue',
-          String(b.audience || 'For businesses'),
-          String(b.tagline || 'Ready in 2 minutes on shopcom.in'),
+          'INSERT OR REPLACE INTO plans (id, product_id, name, product_type, audience, tagline, first_year_price, renewal_price, storage_limit_mb, traffic_limit_gb, trial_days, features_json, is_active, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          pId, productId, String(b.name).trim(), productId,
+          String(b.audience || 'For businesses').trim(),
+          String(b.tagline || 'Launch live on shopcom.in').trim(),
           Number(b.firstYearPrice || 5000), Number(b.renewalPrice || 500),
           Number(b.storageLimitMb || 1024), Number(b.trafficLimitGb || 25),
-          JSON.stringify(['Launch in 2 minutes', 'Free *.shopcom.in subdomain', 'Customer dashboard & billing'])
+          Number(b.trialDays ?? 10),
+          JSON.stringify(features),
+          b.isActive === false ? 0 : 1,
+          b.sortOrder !== undefined ? Number(b.sortOrder) : maxSort + 1
         );
         return json({ ok: true, id: pId }, 201);
       }
@@ -1691,9 +2391,31 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       if (m) {
         const b = await readJson<Record<string, unknown>>(request);
         await db.run(
-          'UPDATE plans SET first_year_price = COALESCE(?, first_year_price), renewal_price = COALESCE(?, renewal_price), is_active = COALESCE(?, is_active) WHERE id = ?',
+          `UPDATE plans SET
+            product_id = COALESCE(?, product_id),
+            product_type = COALESCE(?, product_type),
+            name = COALESCE(?, name),
+            audience = COALESCE(?, audience),
+            tagline = COALESCE(?, tagline),
+            first_year_price = COALESCE(?, first_year_price),
+            renewal_price = COALESCE(?, renewal_price),
+            storage_limit_mb = COALESCE(?, storage_limit_mb),
+            traffic_limit_gb = COALESCE(?, traffic_limit_gb),
+            trial_days = COALESCE(?, trial_days),
+            features_json = COALESCE(?, features_json),
+            is_active = COALESCE(?, is_active)
+           WHERE id = ?`,
+          b.productId ? String(b.productId) : null,
+          b.productId ? String(b.productId) : null,
+          typeof b.name === 'string' && b.name.trim() ? b.name.trim() : null,
+          typeof b.audience === 'string' ? b.audience.trim() : null,
+          typeof b.tagline === 'string' ? b.tagline.trim() : null,
           b.firstYearPrice !== undefined ? Number(b.firstYearPrice) : null,
           b.renewalPrice !== undefined ? Number(b.renewalPrice) : null,
+          b.storageLimitMb !== undefined ? Number(b.storageLimitMb) : null,
+          b.trafficLimitGb !== undefined ? Number(b.trafficLimitGb) : null,
+          b.trialDays !== undefined ? Number(b.trialDays) : null,
+          Array.isArray(b.features) ? JSON.stringify(b.features.map((f) => String(f || '').trim()).filter(Boolean)) : null,
           b.isActive !== undefined ? (b.isActive ? 1 : 0) : null,
           m.id
         );

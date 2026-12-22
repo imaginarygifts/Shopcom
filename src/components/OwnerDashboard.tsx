@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Globe,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -14,21 +15,26 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CatalogProduct,
   ClientAccount,
   ClientOrder,
   Enquiry,
   Offer,
   Plan,
   PlatformSettings,
-  ProductType,
   WalletTransaction,
+  WebsiteTemplate,
 } from '../types';
 import { apiFetch, formatInr } from '../lib/api';
+import { AdminProductsManager } from './AdminProductsManager';
+import { AdminTemplatesManager } from './AdminTemplatesManager';
 
-type AdminTab = 'overview' | 'clients' | 'plans' | 'wallet' | 'orders' | 'enquiries' | 'settings';
+type AdminTab = 'overview' | 'clients' | 'products' | 'templates' | 'offers' | 'wallet' | 'orders' | 'enquiries' | 'settings';
 
 interface OverviewResponse {
   clients: ClientAccount[];
+  products: CatalogProduct[];
+  templates: WebsiteTemplate[];
   plans: Plan[];
   offers: Offer[];
   transactions: WalletTransaction[];
@@ -42,10 +48,11 @@ interface OverviewResponse {
 interface OwnerDashboardProps {
   token: string;
   onBackToWebsite: () => void;
+  onPreviewTemplate: (slug: string) => void;
   onSignOut: () => void;
 }
 
-export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ token, onBackToWebsite, onSignOut }) => {
+export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ token, onBackToWebsite, onPreviewTemplate, onSignOut }) => {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [mobileMenu, setMobileMenu] = useState(false);
   const [data, setData] = useState<OverviewResponse | null>(null);
@@ -62,13 +69,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ token, onBackToW
   const [cPlan, setCPlan] = useState('plan_cat_basic');
   const [cStatus, setCStatus] = useState<'trial' | 'active'>('active');
 
-  // Plan & Offer
-  const [pName, setPName] = useState('');
-  const [pType, setPType] = useState<ProductType>('simple_catalogue');
-  const [pYr1, setPYr1] = useState('5000');
-  const [pRenew, setPRenew] = useState('500');
-  const [pStorage, setPStorage] = useState('1024');
-  const [pTraffic, setPTraffic] = useState('25');
+  // Promo Offer
 
   const [oCode, setOCode] = useState('');
   const [oTitle, setOTitle] = useState('');
@@ -137,14 +138,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ token, onBackToW
     );
   }
 
-  const { clients, plans, offers, transactions, orders, enquiries, settings, runtime, mediaMode } = data;
+  const { clients, products = [], templates = [], plans, offers, transactions, orders, enquiries, settings, runtime, mediaMode } = data;
   const pendingWithdrawals = transactions.filter((t) => t.txType === 'withdrawal_request' && t.status === 'pending');
   const totalFeesEarned = transactions.filter((t) => t.txType === 'razorpay_collection').reduce((s, t) => s + t.feeAmount, 0);
 
   const navItems: Array<{ key: AdminTab; label: string; icon: React.ReactNode }> = [
     { key: 'overview', label: 'Overview', icon: <LayoutDashboard className="h-4 w-4" /> },
-    { key: 'clients', label: 'Clients & APIs', icon: <Users className="h-4 w-4" /> },
-    { key: 'plans', label: 'Plans & Offers', icon: <Package className="h-4 w-4" /> },
+    { key: 'products', label: 'Products & Plans', icon: <Package className="h-4 w-4" /> },
+    { key: 'templates', label: 'Templates', icon: <Layers className="h-4 w-4" /> },
+    { key: 'clients', label: 'Websites & APIs', icon: <Users className="h-4 w-4" /> },
+    { key: 'offers', label: 'Promo Offers', icon: <Package className="h-4 w-4" /> },
     { key: 'wallet', label: 'Wallet & Payouts', icon: <Wallet className="h-4 w-4" /> },
     { key: 'orders', label: 'All Orders', icon: <ShoppingCart className="h-4 w-4" /> },
     { key: 'enquiries', label: 'Enquiries', icon: <MessageSquare className="h-4 w-4" /> },
@@ -273,8 +276,11 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ token, onBackToW
                   <button type="button" onClick={() => setTab('clients')} className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white cursor-pointer">
                     Manage Clients &amp; API Access
                   </button>
-                  <button type="button" onClick={() => setTab('plans')} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
-                    Manage 2 Products &amp; Pricing
+                  <button type="button" onClick={() => setTab('products')} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                    Manage Products &amp; Plans
+                  </button>
+                  <button type="button" onClick={() => setTab('templates')} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                    Website Templates
                   </button>
                   <button type="button" onClick={() => setTab('wallet')} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
                     Approve Withdrawals ({pendingWithdrawals.length})
@@ -414,76 +420,32 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ token, onBackToW
             </div>
           )}
 
-          {/* PLANS & OFFERS */}
-          {tab === 'plans' && (
+          {/* DYNAMIC PRODUCTS & PLANS */}
+          {tab === 'products' && (
+            <AdminProductsManager
+              token={token}
+              products={products}
+              plans={plans}
+              templates={templates}
+              onReload={load}
+              onNotify={(n) => setNotice(n)}
+            />
+          )}
+
+          {/* WEBSITE TEMPLATES (ZIP Upload / Download / Preview) */}
+          {tab === 'templates' && (
+            <AdminTemplatesManager
+              token={token}
+              templates={templates}
+              onPreviewTemplate={onPreviewTemplate}
+              onReload={load}
+              onNotify={(n) => setNotice(n)}
+            />
+          )}
+
+          {/* PROMO OFFERS */}
+          {tab === 'offers' && (
             <div className="space-y-6">
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  act(
-                    () =>
-                      apiFetch(
-                        '/api/owner/plans',
-                        {
-                          method: 'POST',
-                          body: JSON.stringify({
-                            name: pName, productType: pType, firstYearPrice: Number(pYr1),
-                            renewalPrice: Number(pRenew), storageLimitMb: Number(pStorage), trafficLimitGb: Number(pTraffic),
-                          }),
-                        },
-                        token
-                      ).then(() => setPName('')),
-                    'Plan created.'
-                  );
-                }}
-                className="rounded-xl border border-slate-200 bg-white p-6 space-y-3"
-              >
-                <h2 className="font-display text-base font-bold text-slate-900">Add Plan (2 Products Only)</h2>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
-                  <input required value={pName} onChange={(e) => setPName(e.target.value)} placeholder="Plan Name" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                  <select value={pType} onChange={(e) => setPType(e.target.value as ProductType)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
-                    <option value="simple_catalogue">Simple Catalogue</option>
-                    <option value="full_ecommerce">Full E-Commerce</option>
-                  </select>
-                  <input type="number" value={pYr1} onChange={(e) => setPYr1(e.target.value)} placeholder="Yr 1 ₹" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
-                  <input type="number" value={pRenew} onChange={(e) => setPRenew(e.target.value)} placeholder="Renew ₹" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
-                  <input type="number" value={pStorage} onChange={(e) => setPStorage(e.target.value)} placeholder="MB" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
-                  <div className="flex gap-2">
-                    <input type="number" value={pTraffic} onChange={(e) => setPTraffic(e.target.value)} placeholder="GB" className="w-20 rounded-lg border border-slate-300 px-2 py-2 text-sm font-mono" />
-                    <button type="submit" className="flex-1 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white cursor-pointer">Save</button>
-                  </div>
-                </div>
-              </form>
-
-              <div className="rounded-xl border border-slate-200 bg-white p-6 overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
-                    <tr>
-                      <th className="py-2 pr-4 font-medium">Plan</th>
-                      <th className="py-2 pr-4 font-medium">Product</th>
-                      <th className="py-2 pr-4 text-right font-medium">Year 1</th>
-                      <th className="py-2 pr-4 text-right font-medium">Renewal / yr</th>
-                      <th className="py-2 text-right font-medium">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {plans.map((p) => (
-                      <tr key={p.id}>
-                        <td className="py-2.5 pr-4 font-semibold text-slate-900">{p.name}</td>
-                        <td className="py-2.5 pr-4 text-slate-600">{p.productType === 'simple_catalogue' ? 'Simple Catalogue' : 'Full E-Commerce'}</td>
-                        <td className="py-2.5 pr-4 text-right font-mono tabular-nums">{formatInr(p.firstYearPrice)}</td>
-                        <td className="py-2.5 pr-4 text-right font-mono tabular-nums">{formatInr(p.renewalPrice)}</td>
-                        <td className="py-2.5 text-right">
-                          <button type="button" onClick={() => act(() => apiFetch(`/api/owner/plans/${p.id}`, { method: 'DELETE' }, token).then(() => undefined), 'Plan removed.')} className="text-red-600 cursor-pointer">
-                            <Trash2 className="h-3.5 w-3.5 inline" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
               <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
                 <h3 className="font-display text-base font-bold text-slate-900">Promo Offers</h3>
                 <form
@@ -685,7 +647,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ token, onBackToW
                 <p>Active Runtime: <span className="font-mono font-semibold text-slate-900">{runtime}</span></p>
                 <p>Media Storage: <span className="font-mono font-semibold text-slate-900">{mediaMode}</span></p>
                 <p>D1 Binding: <span className="font-mono">DB</span> (shopcom-db) · R2 Binding: <span className="font-mono">ASSETS</span> (shopcom-assets)</p>
-                <p>Secrets configured: Razorpay ({settings.razorpayConfigured ? 'Live' : 'Sandbox'}) · Shiprocket ({settings.shiprocketConfigured ? 'Live' : 'Sandbox'}) · WhatsApp ({settings.whatsappApiConfigured ? 'Live' : 'Test OTP 123456'})</p>
+                <p>Secrets configured: Razorpay ({settings.razorpayConfigured ? 'Live' : 'Not configured'}) · Shiprocket ({settings.shiprocketConfigured ? 'Live' : 'Not configured'}) · WhatsApp ({settings.whatsappApiConfigured ? 'Live' : 'Email Login Active'})</p>
               </div>
 
               {!settings.ownerPasscodeEnvLocked && (

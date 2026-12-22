@@ -1,4 +1,4 @@
--- ShopCom (shopcom.in) Cloudflare D1 Schema & Seed (2 Products: Simple Catalogue & Full E-Commerce)
+-- ShopCom (shopcom.in) Cloudflare D1 Production Schema (Live Phase — Zero Demo Accounts)
 -- Paste into Cloudflare Dashboard -> D1 -> shopcom-db -> Console -> Execute
 
 CREATE TABLE IF NOT EXISTS system_config (
@@ -6,8 +6,45 @@ CREATE TABLE IF NOT EXISTS system_config (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS website_templates (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'ecommerce',
+  description TEXT NOT NULL DEFAULT '',
+  version TEXT NOT NULL DEFAULT '1.0.0',
+  preview_image_url TEXT NOT NULL DEFAULT '',
+  engine TEXT NOT NULL DEFAULT 'zip_static', -- 'builtin_ecommerce' | 'zip_static'
+  zip_media_key TEXT NOT NULL DEFAULT '',
+  zip_size_bytes INTEGER NOT NULL DEFAULT 0,
+  file_count INTEGER NOT NULL DEFAULT 0,
+  manifest_json TEXT NOT NULL DEFAULT '{}',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS products (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'website',
+  tagline TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  images_json TEXT NOT NULL DEFAULT '[]',
+  videos_json TEXT NOT NULL DEFAULT '[]',
+  features_json TEXT NOT NULL DEFAULT '[]',
+  template_id TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (template_id) REFERENCES website_templates(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS plans (
   id TEXT PRIMARY KEY,
+  product_id TEXT,
   name TEXT NOT NULL,
   product_type TEXT NOT NULL,
   audience TEXT NOT NULL,
@@ -19,7 +56,8 @@ CREATE TABLE IF NOT EXISTS plans (
   trial_days INTEGER NOT NULL DEFAULT 10,
   features_json TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,
-  sort_order INTEGER NOT NULL DEFAULT 0
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS offers (
@@ -33,15 +71,27 @@ CREATE TABLE IF NOT EXISTS offers (
   valid_until TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS customer_users (
+  id TEXT PRIMARY KEY,
+  full_name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  phone TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS clients (
   id TEXT PRIMARY KEY,
+  user_id TEXT,
   business_name TEXT NOT NULL,
   owner_name TEXT NOT NULL,
   username TEXT NOT NULL UNIQUE,
   email TEXT NOT NULL,
-  phone TEXT NOT NULL UNIQUE,
+  phone TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   plan_id TEXT NOT NULL,
+  product_id TEXT,
+  template_id TEXT,
   billing_status TEXT NOT NULL,
   trial_ends_at TEXT,
   plan_renews_at TEXT,
@@ -49,9 +99,10 @@ CREATE TABLE IF NOT EXISTS clients (
   subdomain TEXT NOT NULL UNIQUE,
   custom_domain TEXT,
   domain_status TEXT NOT NULL DEFAULT 'subdomain_active',
-  storage_used_mb REAL NOT NULL DEFAULT 12,
+  dns_verify_token TEXT NOT NULL DEFAULT '',
+  storage_used_mb REAL NOT NULL DEFAULT 0,
   storage_limit_mb INTEGER NOT NULL,
-  traffic_used_gb REAL NOT NULL DEFAULT 0.2,
+  traffic_used_gb REAL NOT NULL DEFAULT 0,
   traffic_limit_gb INTEGER NOT NULL,
   wallet_balance REAL NOT NULL DEFAULT 0,
   allow_shopcom_razorpay INTEGER NOT NULL DEFAULT 0,
@@ -95,6 +146,17 @@ CREATE TABLE IF NOT EXISTS client_secrets (
   shiprocket_password TEXT NOT NULL DEFAULT '',
   whatsapp_phone_id TEXT NOT NULL DEFAULT '',
   whatsapp_access_token TEXT NOT NULL DEFAULT '',
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS client_categories (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  image_url TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
   FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
 );
 
@@ -232,14 +294,18 @@ CREATE TABLE IF NOT EXISTS client_reviews (
   FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_customer_users_email ON customer_users(email);
+CREATE INDEX IF NOT EXISTS idx_clients_user ON clients(user_id);
 CREATE INDEX IF NOT EXISTS idx_clients_subdomain ON clients(subdomain);
 CREATE INDEX IF NOT EXISTS idx_clients_custom_domain ON clients(custom_domain);
 CREATE INDEX IF NOT EXISTS idx_products_client ON client_products(client_id);
+CREATE INDEX IF NOT EXISTS idx_categories_client ON client_categories(client_id);
 CREATE INDEX IF NOT EXISTS idx_orders_client ON client_orders(client_id);
 CREATE INDEX IF NOT EXISTS idx_wallet_tx_client ON wallet_transactions(client_id);
 CREATE INDEX IF NOT EXISTS idx_accounting_client ON accounting_entries(client_id);
 CREATE INDEX IF NOT EXISTS idx_coupons_client ON client_coupons(client_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_client ON client_reviews(client_id);
+CREATE INDEX IF NOT EXISTS idx_plans_product ON plans(product_id);
 
 -- Platform fee defaults
 INSERT OR IGNORE INTO system_config (key, value) VALUES
@@ -247,93 +313,68 @@ INSERT OR IGNORE INTO system_config (key, value) VALUES
   ('shiprocket_markup_percent', '5'),
   ('whatsapp_message_rate_inr', '0.85');
 
--- ONLY 2 PRODUCTS: Simple Catalogue Website & Full E-Commerce Website
-INSERT OR IGNORE INTO plans (id, name, product_type, audience, tagline, first_year_price, renewal_price, storage_limit_mb, traffic_limit_gb, trial_days, features_json, is_active, sort_order) VALUES
-  ('plan_cat_basic', 'Catalogue Starter', 'simple_catalogue', 'For local shops & wholesalers', 'Ready in 2 minutes with product grid, WhatsApp enquiry & free shopcom.in subdomain.', 5000, 500, 1024, 25, 10, '["Launch live in 2 minutes on *.shopcom.in","1 GB SSD storage · 25 GB annual traffic","Product catalogue & homepage builder","Direct WhatsApp order enquiries","Link your own custom domain anytime"]', 1, 1),
-  ('plan_cat_growth', 'Catalogue Growth', 'simple_catalogue', 'For expanding multi-category catalogues', 'More storage, higher traffic limits & GST debtor/creditor billing ledger.', 7000, 2000, 5120, 100, 10, '["Launch live in 2 minutes on *.shopcom.in","5 GB SSD storage · 100 GB annual traffic","Custom domain SSL & SEO meta tags","Debtors & creditors billing ledger","Priority support & milestone tracker"]', 1, 2),
-  ('plan_ecom_launch', 'Full E-Commerce Launch', 'full_ecommerce', 'For D2C brands & retail stores', 'Complete shopping cart, online checkout, Razorpay, Shiprocket & order management.', 15000, 3000, 15360, 300, 10, '["Shopping cart, checkout & order queue","15 GB SSD storage · 300 GB annual traffic","Razorpay & Shiprocket (ShopCom or own API)","WhatsApp order updates & OTP login","Full GST billing, debtors & creditors ledger"]', 1, 3),
-  ('plan_ecom_scale', 'Full E-Commerce Scale', 'full_ecommerce', 'For high-volume online stores', 'High traffic capacity, fast wallet disbursements & multi-pickup shipping.', 24000, 5000, 51200, 1000, 10, '["Everything in Full E-Commerce Launch","50 GB SSD storage · 1 TB annual traffic","Multi-warehouse Shiprocket pickups","Priority Razorpay wallet payouts","Dedicated account manager & milestones"]', 1, 4);
-
-INSERT OR IGNORE INTO offers (id, code, title, discount_type, discount_value, applicable_plan_id, is_active, valid_until) VALUES
-  ('offer_launch', 'SHOPCOM10', '10% Launch Offer', 'percent', 10, NULL, 1, '2027-03-31'),
-  ('offer_ecom', 'ECOM1500', 'Flat Rs 1,500 Off Full E-Commerce', 'flat', 1500, 'plan_ecom_launch', 1, '2027-03-31');
-
--- Demo Customer Accounts (Password: ShopComDemo@2026 · WhatsApp Test OTP: 123456)
-INSERT OR IGNORE INTO clients (
-  id, business_name, owner_name, username, email, phone, password_hash,
-  plan_id, billing_status, trial_ends_at, plan_renews_at, created_at,
-  subdomain, custom_domain, domain_status, storage_used_mb, storage_limit_mb,
-  traffic_used_gb, traffic_limit_gb, wallet_balance,
-  allow_shopcom_razorpay, allow_shopcom_shiprocket, allow_shopcom_whatsapp,
-  razorpay_mode, shiprocket_mode, whatsapp_mode,
-  store_tagline, gstin, business_address, pickup_address, support_email, support_phone,
-  bank_account_name, bank_account_number, bank_ifsc, upi_id
+-- Built-in live Website Templates (Admin can upload additional ZIP templates or download any template ZIP)
+INSERT OR IGNORE INTO website_templates (
+  id, slug, name, category, description, version, preview_image_url, engine, manifest_json, is_active, created_at, updated_at
 ) VALUES
   (
-    'cli_aroma', 'Aroma Craft Roasters', 'Rohan Kulkarni', 'aromacraft', 'rohan@aromacraft.in', '9876543210',
-    'pbkdf2$4e89976b7d2244ea9a38df69583110f1$33e8f05c9d85dd995becef9c75c4a2186de55d880718f7f332694c633e021cec',
-    'plan_ecom_launch', 'active', NULL, '2027-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z',
-    'aromacraft', 'aromacraft.in', 'verified', 2480, 15360,
-    48.6, 300, 18450,
-    1, 1, 1,
-    'shopcom', 'shopcom', 'shopcom',
-    'Single-origin estate coffees roasted fresh in Chikmagalur.', '29ABCDE1234F1Z5',
-    '14 MG Road, Indiranagar, Bengaluru 560038', 'Plot 9, Peenya Phase 2, Bengaluru 560058',
-    'orders@aromacraft.in', '9876543210',
-    'Aroma Craft Roasters Pvt Ltd', '401928374651', 'HDFC0001245', 'aromacraft@hdfcbank'
-  ),
-  (
-    'cli_kaveri', 'Kaveri Handloom Studio', 'Meera Iyer', 'kaveristudio', 'meera@kaverihandloom.in', '9811122233',
-    'pbkdf2$4e89976b7d2244ea9a38df69583110f1$33e8f05c9d85dd995becef9c75c4a2186de55d880718f7f332694c633e021cec',
-    'plan_cat_growth', 'trial', '2026-12-30T00:00:00.000Z', NULL, '2026-12-20T00:00:00.000Z',
-    'kaveri', NULL, 'subdomain_active', 128, 5120,
-    2.4, 100, 0,
-    0, 0, 0,
-    'disabled', 'disabled', 'disabled',
-    'Curated Kanchipuram weaves & bridal silks.', '',
-    '22 Luz Church Road, Mylapore, Chennai 600004', '22 Luz Church Road, Mylapore, Chennai 600004',
-    'hello@kaverihandloom.in', '9811122233',
-    '', '', '', ''
+    'tpl_full_ecommerce',
+    'luxury-ecommerce',
+    'Full E-Commerce Luxury Storefront',
+    'ecommerce',
+    'Dual-theme (Light Boutique Luxury & Dark Premium) complete e-commerce storefront with 7-section homepage builder, product catalog, wishlist, slide-out cart, coupons, reviews, COD/Advance/Razorpay checkout, WhatsApp enquiries, and policy pages.',
+    '1.0.0',
+    '/src/assets/images/showcase_ecommerce_suite_1797465201529.jpg',
+    'builtin_ecommerce',
+    '{"themes":["light","dark"],"sections":["heading","banner","productCarousel","imageCarousel","youtubeCarousel","reviewCarousel","spacer"],"features":["Cart & Checkout","Wishlist","Coupons","Customer Reviews","Policy Pages","WhatsApp Enquiry","Custom Domain DNS"]}',
+    1,
+    '2026-12-21T00:00:00.000Z',
+    '2026-12-21T00:00:00.000Z'
   );
 
-INSERT OR IGNORE INTO client_secrets (client_id) VALUES ('cli_aroma'), ('cli_kaveri');
+-- Production Website Products (Admin can create, edit, reorder, or link any template to any product)
+INSERT OR IGNORE INTO products (
+  id, slug, name, category, tagline, description, images_json, videos_json, features_json, template_id, is_active, sort_order, created_at, updated_at
+) VALUES
+  (
+    'simple_catalogue',
+    'simple-catalogue',
+    'Simple Catalogue Website',
+    'catalogue',
+    'Showcase products cleanly with WhatsApp enquiries and GST billing.',
+    'Built for wholesalers, showrooms, and local stores who want a fast product catalogue website on a shopcom.in subdomain with custom domain support and direct WhatsApp ordering.',
+    '["/src/assets/images/showcase_accounting_workspace_1797465201767.jpg"]',
+    '[]',
+    '["Instant launch on yourname.shopcom.in","Connect your own custom domain via DNS anytime","Unlimited categories and product photo gallery","Direct WhatsApp enquiry button on every product","Homepage builder & SEO meta tags","Built-in GST debtor & creditor ledger"]',
+    NULL,
+    1,
+    1,
+    '2026-12-21T00:00:00.000Z',
+    '2026-12-21T00:00:00.000Z'
+  ),
+  (
+    'full_ecommerce',
+    'full-ecommerce',
+    'Full E-Commerce Website',
+    'ecommerce',
+    'Complete online store with cart, checkout, coupons, reviews & shipping.',
+    'Full-stack dual-theme e-commerce storefront with shopping cart, online & COD checkout, coupon codes, customer reviews, homepage builder, Razorpay payments, Shiprocket AWB shipping, and custom domain DNS.',
+    '["/src/assets/images/showcase_ecommerce_suite_1797465201529.jpg","/src/assets/images/hero_shopcom_studio_1797465201171.jpg"]',
+    '[]',
+    '["Dual Light Luxury & Dark Premium storefront themes","7-section drag/order Homepage Builder","Shopping cart, wishlist, coupons & verified reviews","Razorpay, COD & Advance payment checkout","Shiprocket shipping & WhatsApp order alerts","Full Store Admin panel & custom domain DNS"]',
+    'tpl_full_ecommerce',
+    1,
+    2,
+    '2026-12-21T00:00:00.000Z',
+    '2026-12-21T00:00:00.000Z'
+  );
 
-INSERT OR IGNORE INTO client_products (id, client_id, name, sku, category, price, compare_at_price, stock, description, is_published, created_at) VALUES
-  ('prd_1', 'cli_aroma', 'Ratnagiri Estate Light Roast 250g', 'AR-RAT-250', 'Whole Bean', 540, 620, 64, 'Floral jasmine notes with crisp citrus acidity.', 1, '2026-12-20T00:00:00.000Z'),
-  ('prd_2', 'cli_aroma', 'Monsoon Malabar Bold Pour Over', 'AR-MON-500', 'Ground', 780, 890, 42, 'Earthy spiced finish crafted for French press & moka pot.', 1, '2026-12-20T00:00:00.000Z'),
-  ('prd_3', 'cli_kaveri', 'Pure Mulberry Silk Zari Saree', 'KH-ZARI-09', 'Bridal Silk', 18500, 21000, 7, 'Handwoven 6.2m saree with pure silver-dipped zari border.', 1, '2026-12-20T00:00:00.000Z');
+-- Annual Plans linked to Products (Admin can add, edit, or delete plans for any product)
+INSERT OR IGNORE INTO plans (id, product_id, name, product_type, audience, tagline, first_year_price, renewal_price, storage_limit_mb, traffic_limit_gb, trial_days, features_json, is_active, sort_order) VALUES
+  ('plan_cat_basic', 'simple_catalogue', 'Catalogue Starter', 'simple_catalogue', 'For local shops & wholesalers', 'Ready on *.shopcom.in with product grid and WhatsApp enquiry.', 5000, 500, 1024, 25, 10, '["Free yourname.shopcom.in subdomain","1 GB SSD storage · 25 GB annual traffic","Product catalogue & homepage builder","Direct WhatsApp order enquiries","Link your own custom domain via DNS"]', 1, 1),
+  ('plan_cat_growth', 'simple_catalogue', 'Catalogue Growth', 'simple_catalogue', 'For expanding multi-category catalogues', 'More storage, higher traffic limits & GST debtor/creditor billing ledger.', 7000, 2000, 5120, 100, 10, '["Free yourname.shopcom.in subdomain","5 GB SSD storage · 100 GB annual traffic","Custom domain DNS & SEO meta tags","Debtors & creditors billing ledger","Priority support & milestone tracker"]', 1, 2),
+  ('plan_ecom_launch', 'full_ecommerce', 'E-Commerce Launch', 'full_ecommerce', 'For D2C brands & retail stores', 'Complete shopping cart, checkout, Razorpay, Shiprocket & order management.', 15000, 3000, 15360, 300, 10, '["Shopping cart, checkout & order queue","15 GB SSD storage · 300 GB annual traffic","Razorpay & Shiprocket (ShopCom or own API)","Coupons, reviews & WhatsApp order alerts","Full GST billing, debtors & creditors ledger"]', 1, 3),
+  ('plan_ecom_scale', 'full_ecommerce', 'E-Commerce Scale', 'full_ecommerce', 'For high-volume online stores', 'High traffic capacity, fast wallet disbursements & multi-pickup shipping.', 24000, 5000, 51200, 1000, 10, '["Everything in E-Commerce Launch","50 GB SSD storage · 1 TB annual traffic","Multi-warehouse Shiprocket pickups","Priority Razorpay wallet payouts","Dedicated account manager & milestones"]', 1, 4);
 
-INSERT OR IGNORE INTO homepage_sections (id, client_id, section_type, title, subtitle, cta_label, is_visible, sort_order) VALUES
-  ('sec_1', 'cli_aroma', 'hero', 'Roasted in Chikmagalur, Brewed Fresh Daily', 'Direct estate harvests shipped across India within 48 hours.', 'Shop Roasts', 1, 1),
-  ('sec_2', 'cli_kaveri', 'hero', 'Heirloom Looms from Mylapore', 'Authentic handloom weaves directly from master weavers.', 'Explore Catalogue', 1, 1);
-
-INSERT OR IGNORE INTO milestones (id, client_id, title, phase, status, due_date, notes) VALUES
-  ('ms_1', 'cli_aroma', 'Subdomain & Custom Domain SSL Active', 'Setup', 'completed', '2026-12-01', 'aromacraft.shopcom.in and aromacraft.in verified.'),
-  ('ms_2', 'cli_aroma', 'Managed Razorpay & Shiprocket Enabled', 'Integrations', 'completed', '2026-12-10', '2.5% gateway fee & wallet auto-deduction live.'),
-  ('ms_3', 'cli_kaveri', '10-Day Trial Workspace Ready', 'Onboarding', 'completed', '2026-12-20', 'Catalogue builder ready; upgrade to activate live orders.');
-
-INSERT OR IGNORE INTO accounting_entries (id, client_id, entry_type, party_name, party_phone, reference_no, amount, tax_amount, due_date, status, notes, created_at) VALUES
-  ('acc_1', 'cli_aroma', 'invoice_debtor', 'Bluebell Cafe Indiranagar', '9845011223', 'INV-104', 24500, 1225, '2026-12-28', 'unpaid', 'Wholesale 30kg espresso supply', '2026-12-20T00:00:00.000Z'),
-  ('acc_2', 'cli_aroma', 'bill_creditor', 'Balmaadi Estate Growers', '9448099881', 'BILL-8841', 38000, 0, '2026-12-30', 'unpaid', 'Green bean harvest batch #19', '2026-12-20T00:00:00.000Z');
-
-INSERT OR IGNORE INTO wallet_transactions (id, client_id, tx_type, amount, gross_amount, fee_amount, direction, status, description, reference_id, created_at) VALUES
-  ('tx_1', 'cli_aroma', 'wallet_recharge', 5000, 5000, 0, 'credit', 'completed', 'Initial shipping & WhatsApp wallet recharge', 'RZP_TOPUP_101', '2026-12-20T00:00:00.000Z'),
-  ('tx_2', 'cli_aroma', 'razorpay_collection', 14625, 15000, 375, 'credit', 'completed', 'Order #ORD-4401 via ShopCom Razorpay (2.5% fee Rs 375)', 'ORD-4401', '2026-12-20T00:00:00.000Z'),
-  ('tx_3', 'cli_aroma', 'shiprocket_charge', 142, 142, 0, 'debit', 'completed', 'Shiprocket AWB SR99182041 (Bengaluru -> Mumbai)', 'ORD-4401', '2026-12-20T00:00:00.000Z'),
-  ('tx_4', 'cli_aroma', 'withdrawal_request', 1000, 1000, 0, 'debit', 'pending', 'Bank payout request to HDFC ****4651', 'WD-901', '2026-12-20T00:00:00.000Z');
-
-INSERT OR IGNORE INTO client_orders (id, client_id, order_number, customer_name, customer_phone, items_summary, total_amount, payment_method, payment_status, shipping_mode, shipping_status, awb_number, shipping_fee_charged, disbursement_status, created_at) VALUES
-  ('ord_1', 'cli_aroma', 'ORD-4401', 'Ananya Deshmukh', '9820112244', '2x Ratnagiri 250g, 1x Malabar 500g', 15000, 'shopcom_razorpay', 'paid', 'shopcom_shiprocket', 'dispatched', 'SR99182041', 142, 'credited_to_wallet', '2026-12-20T00:00:00.000Z'),
-  ('ord_2', 'cli_aroma', 'ORD-4402', 'Vikram Sethi', '9810998877', '3x Ratnagiri Estate Light Roast 250g', 1620, 'shopcom_razorpay', 'paid', 'shopcom_shiprocket', 'new', '', 0, 'pending_settlement', '2026-12-20T00:00:00.000Z');
-
-INSERT OR IGNORE INTO enquiries (id, client_id, name, phone, email, subject, message, status, created_at) VALUES
-  ('enq_1', NULL, 'Siddharth Verma', '9833001122', 'siddharth@vermaexports.in', 'Full E-Commerce Inquiry', 'Need a 2-minute launch for our spice store with Shiprocket.', 'new', '2026-12-20T00:00:00.000Z');
-
-INSERT OR IGNORE INTO client_coupons (id, client_id, code, title, discount_type, discount_value, min_order_amount, is_active, created_at) VALUES
-  ('cpn_aroma_1', 'cli_aroma', 'WELCOME10', '10% off your first order', 'percent', 10, 499, 1, '2026-12-20T00:00:00.000Z'),
-  ('cpn_aroma_2', 'cli_aroma', 'FLAT150', 'Flat ₹150 off above ₹1,200', 'flat', 150, 1200, 1, '2026-12-20T00:00:00.000Z');
-
-INSERT OR IGNORE INTO client_reviews (id, client_id, product_id, customer_name, rating, comment, is_approved, created_at) VALUES
-  ('rev_aroma_1', 'cli_aroma', 'prd_1', 'Ananya D.', 5, 'Incredible aroma right out of the bag. Delivered in 2 days to Mumbai!', 1, '2026-12-20T00:00:00.000Z'),
-  ('rev_aroma_2', 'cli_aroma', 'prd_2', 'Vikram S.', 5, 'Smooth bold pour over with zero bitterness. Ordering again for sure.', 1, '2026-12-20T00:00:00.000Z'),
-  ('rev_aroma_3', 'cli_aroma', NULL, 'Priya N.', 4, 'Love the warm packaging and fast WhatsApp order tracking.', 1, '2026-12-20T00:00:00.000Z');
+INSERT OR IGNORE INTO offers (id, code, title, discount_type, discount_value, applicable_plan_id, is_active, valid_until) VALUES
+  ('offer_launch', 'SHOPCOM10', '10% Launch Offer', 'percent', 10, NULL, 1, '2027-03-31');

@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Globe, KeyRound, MessageSquare, Search, Upload, XCircle } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Globe,
+  KeyRound,
+  Mail,
+  Search,
+  Upload,
+  XCircle,
+} from 'lucide-react';
 import type { Offer, OnboardedInfo, Plan, SessionState, SubdomainCheck } from '../types';
 import { apiFetch, formatInr } from '../lib/api';
 
@@ -8,6 +18,7 @@ interface CustomerLoginPageProps {
   initialPlanId?: string;
   initialMode?: 'trial' | 'paid';
   initialSubdomain?: string;
+  session: SessionState | null;
   plans: Plan[];
   offers: Offer[];
   onAuthenticated: (session: SessionState) => void;
@@ -21,6 +32,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
   initialPlanId,
   initialMode,
   initialSubdomain,
+  session,
   plans,
   offers,
   onAuthenticated,
@@ -29,26 +41,23 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
   onGoAdminLogin,
 }) => {
   const [tab, setTab] = useState<'login' | 'launch'>(initialTab);
-  const [authMethod, setAuthMethod] = useState<'otp' | 'password'>('otp');
+  const [authSubMode, setAuthSubMode] = useState<'signin' | 'signup'>('signin');
 
-  // Login state
-  const [otpPhone, setOtpPhone] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpHint, setOtpHint] = useState('');
-  const [identifier, setIdentifier] = useState('');
+  // Email Login / Signup state (NO OTP in live phase)
+  const [fullName, setFullName] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPhone, setLoginPhone] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
-  // 2-Minute Launch / Register state
-  const [planId, setPlanId] = useState(initialPlanId || plans[0]?.id || 'plan_cat_basic');
+  // Website Onboarding state (subdomain required; custom domain added via DNS after launch)
+  const [planId, setPlanId] = useState(initialPlanId || plans[0]?.id || '');
   const [mode, setMode] = useState<'trial' | 'paid'>(initialMode || 'trial');
   const [businessName, setBusinessName] = useState('');
-  const [ownerName, setOwnerName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
+  const [ownerName, setOwnerName] = useState(session?.displayName || '');
+  const [email, setEmail] = useState(session?.email || '');
+  const [phone, setPhone] = useState(session?.phone || '');
   const [password, setPassword] = useState('');
   const [subdomain, setSubdomain] = useState(initialSubdomain || '');
-  const [customDomain, setCustomDomain] = useState('');
   const [offerCode, setOfferCode] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
   const [logoDataUrl, setLogoDataUrl] = useState('');
@@ -64,9 +73,16 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
 
   useEffect(() => {
     if (initialPlanId) setPlanId(initialPlanId);
+    else if (!planId && plans[0]?.id) setPlanId(plans[0].id);
     if (initialMode) setMode(initialMode);
     if (initialSubdomain) setSubdomain(initialSubdomain);
-  }, [initialPlanId, initialMode, initialSubdomain]);
+  }, [initialPlanId, initialMode, initialSubdomain, plans, planId]);
+
+  useEffect(() => {
+    if (session?.displayName && !ownerName) setOwnerName(session.displayName);
+    if (session?.email && !email) setEmail(session.email);
+    if (session?.phone && !phone) setPhone(session.phone);
+  }, [session, ownerName, email, phone]);
 
   const selectedPlan = plans.find((p) => p.id === planId) || plans[0];
 
@@ -103,54 +119,23 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
     }
   };
 
-  const handleSendOtp = async (e: React.FormEvent) => {
+  const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError('');
     try {
-      const res = await apiFetch<{ message: string; testOtpHint?: string }>('/api/auth/whatsapp/send-otp', {
+      const endpoint = authSubMode === 'signin' ? '/api/auth/customer-signin' : '/api/auth/customer-signup';
+      const body =
+        authSubMode === 'signin'
+          ? { email: loginEmail, password: loginPassword }
+          : { fullName, email: loginEmail, phone: loginPhone, password: loginPassword };
+      const nextSession = await apiFetch<SessionState>(endpoint, {
         method: 'POST',
-        body: JSON.stringify({ phone: otpPhone }),
+        body: JSON.stringify(body),
       });
-      setOtpSent(true);
-      setOtpHint(res.message);
-      if (res.testOtpHint) setOtpCode(res.testOtpHint);
+      onAuthenticated(nextSession);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send OTP.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      const session = await apiFetch<SessionState>('/api/auth/whatsapp/verify-otp', {
-        method: 'POST',
-        body: JSON.stringify({ phone: otpPhone, otp: otpCode }),
-      });
-      onAuthenticated(session);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid OTP.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePasswordLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      const session = await apiFetch<SessionState>('/api/auth/customer-login', {
-        method: 'POST',
-        body: JSON.stringify({ identifier, password: loginPassword }),
-      });
-      onAuthenticated(session);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid login credentials.');
+      setError(err instanceof Error ? err.message : 'Invalid email or password.');
     } finally {
       setBusy(false);
     }
@@ -194,12 +179,12 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
             planId,
             mode,
             subdomain: subdomain || businessName,
-            customDomain,
             offerCode,
             logoUrl,
             logoDataUrl,
           }),
-        }
+        },
+        session?.token
       );
       onOnboarded({
         subdomain: res.subdomain,
@@ -216,7 +201,6 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Top Bar */}
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
           <button
@@ -227,15 +211,13 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
             <ArrowLeft className="h-4 w-4" />
             ShopCom
           </button>
-          <div className="flex items-center gap-4 text-xs">
-            <button
-              type="button"
-              onClick={onGoAdminLogin}
-              className="text-slate-500 hover:text-slate-900 cursor-pointer whitespace-nowrap"
-            >
-              Admin Login →
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onGoAdminLogin}
+            className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+          >
+            Admin Login →
+          </button>
         </div>
       </header>
 
@@ -244,23 +226,22 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
           {/* Left Panel */}
           <div className="flex flex-col justify-between bg-slate-900 p-8 text-white lg:col-span-4">
             <div>
-              <p className="text-xs font-medium text-blue-300">Customer Portal · shopcom.in</p>
+              <p className="text-xs font-medium text-blue-300">ShopCom · shopcom.in</p>
               <h1 className="mt-3 font-display text-2xl font-bold tracking-tight">
-                {tab === 'launch' ? 'Create your website in 2 minutes.' : 'Sign in to your ShopCom dashboard.'}
+                {tab === 'launch' ? 'Onboard your live website.' : 'Sign in with your email.'}
               </h1>
               <p className="mt-3 text-sm leading-relaxed text-slate-300">
-                Manage your Simple Catalogue or Full E-Commerce site, custom domain, billing ledger, wallet payouts, and API toggles in one place.
+                Launch immediately on your own <span className="font-mono text-white">yourbrand.shopcom.in</span> subdomain. Once live, you can connect a custom domain directly from your Website Admin DNS settings.
               </p>
             </div>
             <div className="mt-8 space-y-2 border-t border-slate-800 pt-5 text-xs text-slate-300">
-              <p>Demo Active Store: <span className="font-mono text-white">9876543210</span></p>
-              <p>Demo 10-Day Trial: <span className="font-mono text-white">9811122233</span></p>
-              <p>Test WhatsApp OTP: <span className="font-mono text-emerald-300">123456</span></p>
-              <p>Demo Password: <span className="font-mono text-white">ShopComDemo@2026</span></p>
+              <p>1. Sign in or create your ShopCom email account.</p>
+              <p>2. Pick your subdomain, logo, and Store Admin Secured Key.</p>
+              <p>3. You&apos;ll be redirected straight to your Website Admin Login.</p>
             </div>
           </div>
 
-          {/* Right Form Panel */}
+          {/* Right Panel */}
           <div className="p-6 sm:p-8 lg:col-span-8">
             <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
               <button
@@ -285,7 +266,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                   tab === 'launch' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Create Website in 2 Min
+                Website Onboarding
               </button>
             </div>
 
@@ -301,132 +282,103 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setAuthMethod('otp');
+                      setAuthSubMode('signin');
                       setError('');
                     }}
                     className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 cursor-pointer ${
-                      authMethod === 'otp'
+                      authSubMode === 'signin'
                         ? 'border-blue-700 text-blue-700'
                         : 'border-transparent text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    <MessageSquare className="h-3.5 w-3.5" />
-                    WhatsApp OTP
+                    <Mail className="h-3.5 w-3.5" />
+                    Sign In
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setAuthMethod('password');
+                      setAuthSubMode('signup');
                       setError('');
                     }}
                     className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 cursor-pointer ${
-                      authMethod === 'password'
+                      authSubMode === 'signup'
                         ? 'border-blue-700 text-blue-700'
                         : 'border-transparent text-slate-500 hover:text-slate-800'
                     }`}
                   >
                     <KeyRound className="h-3.5 w-3.5" />
-                    Email / Phone &amp; Password
+                    Create Account
                   </button>
                 </div>
 
-                {authMethod === 'otp' ? (
-                  !otpSent ? (
-                    <form onSubmit={handleSendOtp} className="space-y-4">
+                <form onSubmit={handleEmailAuth} className="space-y-4">
+                  {authSubMode === 'signup' && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="block text-xs font-medium text-slate-700">Registered WhatsApp Number</label>
-                        <input
-                          type="tel"
-                          required
-                          value={otpPhone}
-                          onChange={(e) => setOtpPhone(e.target.value)}
-                          placeholder="9876543210"
-                          className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono focus:border-blue-700 focus:outline-none"
-                        />
-                      </div>
-                      <button
-                        type="submit"
-                        disabled={busy}
-                        className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
-                      >
-                        {busy ? 'Sending OTP...' : 'Send WhatsApp OTP'}
-                      </button>
-                    </form>
-                  ) : (
-                    <form onSubmit={handleVerifyOtp} className="space-y-4">
-                      {otpHint && (
-                        <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
-                          {otpHint}
-                        </p>
-                      )}
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700">Enter 6-digit OTP</label>
+                        <label className="block text-xs font-medium text-slate-700">Full Name</label>
                         <input
                           type="text"
                           required
-                          value={otpCode}
-                          onChange={(e) => setOtpCode(e.target.value)}
-                          placeholder="123456"
-                          className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono tracking-widest focus:border-blue-700 focus:outline-none"
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="Your name"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-700 focus:outline-none"
                         />
                       </div>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setOtpSent(false)}
-                          className="rounded-lg border border-slate-300 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                        >
-                          Change Number
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={busy}
-                          className="flex-1 rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
-                        >
-                          {busy ? 'Signing in...' : 'Verify & Open Dashboard'}
-                        </button>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700">Phone / WhatsApp (Optional)</label>
+                        <input
+                          type="tel"
+                          value={loginPhone}
+                          onChange={(e) => setLoginPhone(e.target.value)}
+                          placeholder="10-digit mobile number"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono focus:border-blue-700 focus:outline-none"
+                        />
                       </div>
-                    </form>
-                  )
-                ) : (
-                  <form onSubmit={handlePasswordLogin} className="space-y-4">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700">Email, Username, or WhatsApp Phone</label>
-                      <input
-                        type="text"
-                        required
-                        value={identifier}
-                        onChange={(e) => setIdentifier(e.target.value)}
-                        placeholder="rohan@aromacraft.in"
-                        className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-700 focus:outline-none"
-                      />
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700">Password</label>
-                      <input
-                        type="password"
-                        required
-                        value={loginPassword}
-                        onChange={(e) => setLoginPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-700 focus:outline-none"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
-                    >
-                      {busy ? 'Signing in...' : 'Sign In to Dashboard'}
-                    </button>
-                  </form>
-                )}
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700">Email Address</label>
+                    <input
+                      type="email"
+                      required
+                      value={loginEmail}
+                      onChange={(e) => setLoginEmail(e.target.value)}
+                      placeholder="you@yourbusiness.com"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-700 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700">Password</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-700 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {busy
+                      ? 'Please wait...'
+                      : authSubMode === 'signin'
+                        ? 'Sign In to My Dashboard'
+                        : 'Create Account & Continue'}
+                  </button>
+                </form>
               </div>
             ) : (
               <form onSubmit={handleLaunchRegister} className="mt-6 space-y-4">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700">Select Website Plan</label>
+                    <label className="block text-xs font-medium text-slate-700">Selected Plan</label>
                     <select
                       value={planId}
                       onChange={(e) => setPlanId(e.target.value)}
@@ -434,7 +386,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                     >
                       {plans.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name} ({p.productType === 'simple_catalogue' ? 'Catalogue' : 'E-Commerce'}) — {formatInr(p.firstYearPrice)}
+                          {p.name} — {formatInr(p.firstYearPrice)}
                         </option>
                       ))}
                     </select>
@@ -449,7 +401,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                           mode === 'trial' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                         }`}
                       >
-                        10-Day Free Trial
+                        Free Trial
                       </button>
                       <button
                         type="button"
@@ -464,9 +416,11 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                   </div>
                 </div>
 
-                {/* Live Subdomain Check */}
+                {/* Required Subdomain */}
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">Choose your free shopcom.in Subdomain</label>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Choose your shopcom.in Subdomain <span className="text-red-600">*</span>
+                  </label>
                   <div className="mt-1 flex gap-2">
                     <div className="flex flex-1 items-center rounded-lg border border-slate-300 bg-white px-3 focus-within:border-blue-700">
                       <Globe className="mr-2 h-4 w-4 text-slate-400 shrink-0" />
@@ -478,7 +432,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                           setSubdomain(e.target.value);
                           setSubCheck(null);
                         }}
-                        placeholder="mybrand"
+                        placeholder="sellfix"
                         className="w-full py-2 text-sm font-mono outline-none"
                       />
                       <span className="pl-2 text-xs font-mono text-slate-500">.shopcom.in</span>
@@ -493,6 +447,9 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                       {checkingSub ? 'Checking...' : 'Check'}
                     </button>
                   </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Your website launches at <span className="font-mono text-slate-700">{subdomain || 'yourbrand'}.shopcom.in</span>. You can connect your own domain later in Website Admin → Domain DNS Settings.
+                  </p>
                   {subCheck && (
                     <p
                       className={`mt-1.5 flex items-center gap-1.5 text-xs font-medium ${
@@ -514,7 +471,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                       setBusinessName(e.target.value);
                       if (!subdomain) setSubdomain(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 24));
                     }}
-                    placeholder="Business / Store Name"
+                    placeholder="Business / Brand Name"
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-700 focus:outline-none"
                   />
                   <input
@@ -530,7 +487,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Email Address"
+                    placeholder="Business Email Address"
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-700 focus:outline-none"
                   />
                   <input
@@ -541,22 +498,17 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                     placeholder="10-digit WhatsApp Number"
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-blue-700 focus:outline-none"
                   />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Admin Secured Key (6+ chars)"
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-700 focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={customDomain}
-                    onChange={(e) => setCustomDomain(e.target.value)}
-                    placeholder="Own domain (optional, e.g. mybrand.in)"
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-blue-700 focus:outline-none"
-                  />
+                  <div className="sm:col-span-2">
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Create Store Admin Secured Key (password for your website's admin login)"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-700 focus:outline-none"
+                    />
+                  </div>
                 </div>
 
                 {/* Brand Logo Upload / URL */}
@@ -603,7 +555,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                       </div>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-500">PNG, JPG, or WebP up to 2 MB. You can update it anytime inside your Admin Panel.</p>
+                  <p className="text-[11px] text-slate-500">PNG, JPG, or WebP up to 2 MB. You can update it anytime in your Website Admin panel.</p>
                 </div>
 
                 {mode === 'paid' && (
@@ -612,7 +564,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                       type="text"
                       value={offerCode}
                       onChange={(e) => setOfferCode(e.target.value.toUpperCase())}
-                      placeholder="Promo code (e.g. SHOPCOM10)"
+                      placeholder="Promo code (optional)"
                       className="w-44 rounded border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs"
                     />
                     <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
@@ -626,11 +578,7 @@ export const CustomerLoginPage: React.FC<CustomerLoginPageProps> = ({
                   disabled={busy}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-700 py-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
                 >
-                  {busy
-                    ? 'Onboarding your website...'
-                    : mode === 'trial'
-                      ? 'Onboard & Open Store Admin Login'
-                      : 'Onboard, Activate & Open Admin Login'}
+                  {busy ? 'Creating your website...' : 'Create Website & Go to Admin Login'}
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </form>

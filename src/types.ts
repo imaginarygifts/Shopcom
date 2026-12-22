@@ -1,14 +1,16 @@
-export type ProductType = 'simple_catalogue' | 'full_ecommerce';
+export type ProductType = string;
 
 export type AppRoute =
   | 'home'
   | 'customer_login'
   | 'launch'
+  | 'portal'
   | 'dashboard'
   | 'admin_login'
   | 'admin'
   | 'store_admin_login'
-  | 'storefront';
+  | 'storefront'
+  | 'template_preview';
 
 export type FrontendTheme = 'light' | 'dark';
 
@@ -44,8 +46,10 @@ export interface HomepageSectionConfig {
 
 export interface SessionState {
   token: string;
-  role: 'client' | 'owner';
+  role: 'customer' | 'client' | 'owner';
+  userId?: string;
   clientId?: string;
+  email?: string;
   displayName: string;
   phone?: string;
   subdomain?: string;
@@ -58,8 +62,54 @@ export interface OnboardedInfo {
   logoUrl?: string;
 }
 
+export interface ProductVideo {
+  id: string;
+  title: string;
+  url: string;
+  thumbnailUrl?: string;
+}
+
+export interface WebsiteTemplate {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  description: string;
+  version: string;
+  previewImageUrl: string;
+  engine: 'builtin_ecommerce' | 'zip_static';
+  zipMediaKey: string;
+  zipSizeBytes: number;
+  fileCount: number;
+  manifest: Record<string, unknown>;
+  isActive: boolean;
+  linkedProductCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CatalogProduct {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  tagline: string;
+  description: string;
+  images: string[];
+  videos: ProductVideo[];
+  features: string[];
+  templateId: string | null;
+  templateSlug?: string | null;
+  templateName?: string | null;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Plan {
   id: string;
+  productId: string;
   name: string;
   productType: ProductType;
   audience: string;
@@ -102,14 +152,27 @@ export interface SubdomainCheck {
   reason: string;
 }
 
+export interface ClientCategory {
+  id: string;
+  clientId: string;
+  name: string;
+  slug: string;
+  imageUrl: string;
+  sortOrder: number;
+  createdAt: string;
+}
+
 export interface ClientAccount {
   id: string;
+  userId?: string | null;
   businessName: string;
   ownerName: string;
   username: string;
   email: string;
   phone: string;
   planId: string;
+  productId?: string | null;
+  templateId?: string | null;
   planName?: string;
   productType?: ProductType;
   billingStatus: 'trial' | 'active' | 'expired' | 'suspended';
@@ -119,6 +182,7 @@ export interface ClientAccount {
   subdomain: string;
   customDomain: string | null;
   domainStatus: string;
+  dnsVerifyToken?: string;
   storageUsedMb: number;
   storageLimitMb: number;
   trafficUsedGb: number;
@@ -236,6 +300,9 @@ export interface StorefrontTenant {
   freeShippingAbove: number;
   razorpayMode: string;
   allowShopcomRazorpay: boolean;
+  templateId?: string | null;
+  templateEngine?: 'builtin_ecommerce' | 'zip_static' | null;
+  templateSlug?: string | null;
 }
 
 export interface StorefrontPayload {

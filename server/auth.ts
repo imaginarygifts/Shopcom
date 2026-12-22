@@ -108,8 +108,10 @@ export async function verifyPassword(password: string, stored: string): Promise<
 
 export interface TokenPayload {
   sub: string;
-  role: 'owner' | 'client';
+  role: 'owner' | 'customer' | 'client';
+  userId?: string;
   clientId?: string;
+  email?: string;
   displayName: string;
   phone?: string;
   exp: number;

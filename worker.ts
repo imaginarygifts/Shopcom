@@ -32,6 +32,8 @@ export default {
       });
     }
 
+    // Serve SPA assets for shopcom.in AND wildcard *.shopcom.in (e.g. sellfix.shopcom.in) or custom domains.
+    // The SPA calls GET /api/public/resolve-host on boot so the browser renders that tenant's live website directly!
     if (env.STATIC_ASSETS) {
       return env.STATIC_ASSETS.fetch(request);
     }

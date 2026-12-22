@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Globe, LayoutDashboard, LogOut, Menu, ShieldCheck, X } from 'lucide-react';
-import type { AppRoute, Offer, OnboardedInfo, Plan, PlatformSettings, SessionState } from './types';
+import type {
+  AppRoute,
+  CatalogProduct,
+  Offer,
+  OnboardedInfo,
+  Plan,
+  PlatformSettings,
+  SessionState,
+  WebsiteTemplate,
+} from './types';
 import { apiFetch } from './lib/api';
 import { LandingPage } from './components/LandingPage';
 import { CustomerLoginPage } from './components/CustomerLoginPage';
@@ -9,30 +18,54 @@ import { ClientDashboard } from './components/ClientDashboard';
 import { OwnerDashboard } from './components/OwnerDashboard';
 import { StoreAdminLoginPage } from './components/StoreAdminLoginPage';
 import { EcommerceStorefront } from './components/EcommerceStorefront';
+import { EmailAuthModal } from './components/EmailAuthModal';
+import { CustomerPortalDashboard } from './components/CustomerPortalDashboard';
+import { TemplatePreviewPage } from './components/TemplatePreviewPage';
 
 interface CatalogResponse {
+  products: CatalogProduct[];
   plans: Plan[];
   offers: Offer[];
+  templates: WebsiteTemplate[];
   settings: PlatformSettings;
+}
+
+interface ResolveHostResponse {
+  mode: 'platform' | 'tenant';
+  subdomain?: string;
+  host?: string;
 }
 
 interface LaunchSeed {
   planId?: string;
   mode?: 'trial' | 'paid';
   subdomain?: string;
+  label?: string;
 }
 
-const ROUTE_TO_PATH: Record<Exclude<AppRoute, 'store_admin_login' | 'storefront'>, string> = {
+const ROUTE_TO_PATH: Record<
+  Exclude<AppRoute, 'store_admin_login' | 'storefront' | 'template_preview'>,
+  string
+> = {
   home: '/',
   customer_login: '/login',
   launch: '/launch',
+  portal: '/portal',
   dashboard: '/dashboard',
   admin_login: '/admin/login',
   admin: '/admin',
 };
 
-function parsePath(pathname: string): { route: AppRoute; storeSubdomain?: string } {
+function parsePath(pathname: string): {
+  route: AppRoute;
+  storeSubdomain?: string;
+  templateSlug?: string;
+} {
   const clean = pathname.replace(/\/+$/, '') || '/';
+  const templateMatch = clean.match(/^\/template\/([a-z0-9-]+)$/i);
+  if (templateMatch) {
+    return { route: 'template_preview', templateSlug: templateMatch[1].toLowerCase() };
+  }
   const storeAdminMatch = clean.match(/^\/site\/([a-z0-9-]+)\/admin\/login$/i);
   if (storeAdminMatch) {
     return { route: 'store_admin_login', storeSubdomain: storeAdminMatch[1].toLowerCase() };
@@ -43,6 +76,7 @@ function parsePath(pathname: string): { route: AppRoute; storeSubdomain?: string
   }
   if (clean === '/admin/login') return { route: 'admin_login' };
   if (clean === '/admin') return { route: 'admin' };
+  if (clean === '/portal') return { route: 'portal' };
   if (clean === '/dashboard') return { route: 'dashboard' };
   if (clean === '/launch') return { route: 'launch' };
   if (clean === '/login') return { route: 'customer_login' };
@@ -53,48 +87,90 @@ export default function App() {
   const initialParsed = parsePath(window.location.pathname);
   const [route, setRoute] = useState<AppRoute>(initialParsed.route);
   const [storeSubdomain, setStoreSubdomain] = useState<string>(initialParsed.storeSubdomain || '');
+  const [previewTemplateSlug, setPreviewTemplateSlug] = useState<string>(initialParsed.templateSlug || '');
+  const [returnRouteFromPreview, setReturnRouteFromPreview] = useState<AppRoute>('home');
+
+  // Real subdomain / custom domain detection (e.g. sellfix.shopcom.in)
+  const [hostTenantSubdomain, setHostTenantSubdomain] = useState<string | null>(null);
+  const [hostChecked, setHostChecked] = useState(false);
+
   const [onboardedInfo, setOnboardedInfo] = useState<OnboardedInfo | null>(null);
+  const [products, setProducts] = useState<CatalogProduct[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
+
+  // In-memory auth sessions (never persisted to localStorage)
   const [session, setSession] = useState<SessionState | null>(null);
+  const [customerPortalSession, setCustomerPortalSession] = useState<SessionState | null>(null);
+
   const [launchSeed, setLaunchSeed] = useState<LaunchSeed>({});
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [pendingLaunch, setPendingLaunch] = useState<LaunchSeed | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const navigate = useCallback((next: AppRoute, subdomainOverride?: string) => {
-    setRoute(next);
-    setMobileNavOpen(false);
-    let targetPath = '/';
-    if (next === 'store_admin_login') {
-      const slug = (subdomainOverride || storeSubdomain).toLowerCase();
-      setStoreSubdomain(slug);
-      targetPath = `/site/${slug}/admin/login`;
-    } else if (next === 'storefront') {
-      const slug = (subdomainOverride || storeSubdomain).toLowerCase();
-      setStoreSubdomain(slug);
-      targetPath = `/site/${slug}`;
-    } else {
-      targetPath = ROUTE_TO_PATH[next];
-    }
-    if (window.location.pathname !== targetPath) {
-      window.history.pushState({}, '', targetPath);
-    }
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [storeSubdomain]);
+  const navigate = useCallback(
+    (next: AppRoute, param?: string) => {
+      if (next === 'template_preview') {
+        setReturnRouteFromPreview(route === 'admin' ? 'admin' : 'home');
+      }
+      setRoute(next);
+      setMobileNavOpen(false);
+      let targetPath = '/';
+      if (next === 'template_preview') {
+        const slug = (param || previewTemplateSlug).toLowerCase();
+        setPreviewTemplateSlug(slug);
+        targetPath = `/template/${slug}`;
+      } else if (next === 'store_admin_login') {
+        const slug = (param || storeSubdomain).toLowerCase();
+        setStoreSubdomain(slug);
+        targetPath = `/site/${slug}/admin/login`;
+      } else if (next === 'storefront') {
+        const slug = (param || storeSubdomain).toLowerCase();
+        setStoreSubdomain(slug);
+        targetPath = `/site/${slug}`;
+      } else {
+        targetPath = ROUTE_TO_PATH[next];
+      }
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    [previewTemplateSlug, route, storeSubdomain]
+  );
 
   useEffect(() => {
     const onPopState = () => {
       const parsed = parsePath(window.location.pathname);
       setRoute(parsed.route);
       if (parsed.storeSubdomain) setStoreSubdomain(parsed.storeSubdomain);
+      if (parsed.templateSlug) setPreviewTemplateSlug(parsed.templateSlug);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  // Resolve real host (sellfix.shopcom.in or verified custom domain)
   useEffect(() => {
+    apiFetch<ResolveHostResponse>('/api/public/resolve-host')
+      .then((res) => {
+        if (res.mode === 'tenant' && res.subdomain) {
+          setHostTenantSubdomain(res.subdomain);
+        }
+      })
+      .catch(() => {
+        // Default to platform mode on error
+      })
+      .finally(() => {
+        setHostChecked(true);
+      });
+  }, []);
+
+  const loadCatalog = useCallback(() => {
     apiFetch<CatalogResponse>('/api/public/catalog')
       .then((res) => {
+        setProducts(res.products || []);
         setPlans(res.plans || []);
         setOffers(res.offers || []);
         setSettings(res.settings || null);
@@ -104,16 +180,36 @@ export default function App() {
       });
   }, []);
 
+  useEffect(() => {
+    loadCatalog();
+  }, [loadCatalog]);
+
+  const handleAuthenticatedCustomer = useCallback((nextSession: SessionState) => {
+    setSession(nextSession);
+    if (nextSession.role === 'customer') {
+      setCustomerPortalSession(nextSession);
+    }
+  }, []);
+
+  // When clicking Start Trial / Buy Plan: open Email Auth popup if not logged in as customer
   const handleStartLaunch = useCallback(
     (opts: LaunchSeed) => {
+      if (!customerPortalSession && session?.role !== 'customer') {
+        setPendingLaunch(opts);
+        setAuthModalOpen(true);
+        return;
+      }
       setLaunchSeed(opts);
       navigate('launch');
     },
-    [navigate]
+    [customerPortalSession, navigate, session?.role]
   );
 
   const handleSignOut = useCallback(() => {
     setSession(null);
+    setCustomerPortalSession(null);
+    setPendingLaunch(null);
+    setAuthModalOpen(false);
     setMobileNavOpen(false);
     navigate('home');
   }, [navigate]);
@@ -126,7 +222,80 @@ export default function App() {
     [navigate]
   );
 
-  // Live Multi-Tenant Storefront (/site/:subdomain)
+  const handleBackToPortal = useCallback(() => {
+    if (customerPortalSession) {
+      setSession(customerPortalSession);
+    }
+    navigate('portal');
+  }, [customerPortalSession, navigate]);
+
+  const activeCustomerSession =
+    customerPortalSession || (session?.role === 'customer' ? session : null);
+
+  // Wait briefly for host resolution so real subdomains don't flash ShopCom marketing page
+  if (!hostChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-xs text-slate-500">
+        Loading ShopCom...
+      </div>
+    );
+  }
+
+  // Real subdomain (e.g. sellfix.shopcom.in) or verified custom domain
+  if (hostTenantSubdomain) {
+    if (route === 'store_admin_login') {
+      const isFresh = onboardedInfo?.subdomain === hostTenantSubdomain;
+      return (
+        <StoreAdminLoginPage
+          subdomain={hostTenantSubdomain}
+          justOnboarded={isFresh}
+          prefillEmail={isFresh ? onboardedInfo.email : undefined}
+          prefillBusinessName={isFresh ? onboardedInfo.businessName : undefined}
+          prefillLogoUrl={isFresh ? onboardedInfo.logoUrl : undefined}
+          onAuthenticated={(nextSession) => {
+            setSession(nextSession);
+            setOnboardedInfo(null);
+            navigate('dashboard');
+          }}
+          onOpenStorefront={() => navigate('home')}
+          onBackHome={() => navigate('home')}
+        />
+      );
+    }
+    if (route === 'dashboard' && session?.role === 'client' && session.clientId) {
+      return (
+        <ClientDashboard
+          token={session.token}
+          clientId={session.clientId}
+          plans={plans}
+          onOpenStorefront={() => navigate('home')}
+          onBackToWebsite={() => navigate('home')}
+          onSignOut={handleSignOut}
+        />
+      );
+    }
+    return (
+      <EcommerceStorefront
+        subdomain={hostTenantSubdomain}
+        onGoAdminLogin={() => navigate('store_admin_login', hostTenantSubdomain)}
+        onBackShopCom={() => {
+          window.location.href = 'https://shopcom.in';
+        }}
+      />
+    );
+  }
+
+  // Template Preview (/template/:slug)
+  if (route === 'template_preview' && previewTemplateSlug) {
+    return (
+      <TemplatePreviewPage
+        slug={previewTemplateSlug}
+        onBack={() => navigate(returnRouteFromPreview)}
+      />
+    );
+  }
+
+  // Live Multi-Tenant Storefront path preview (/site/:subdomain)
   if (route === 'storefront' && storeSubdomain) {
     return (
       <EcommerceStorefront
@@ -158,7 +327,7 @@ export default function App() {
     );
   }
 
-  // Customer Login & 2-Minute Launch
+  // Customer Login & Subdomain Onboarding (/login, /launch)
   if (route === 'customer_login' || route === 'launch') {
     return (
       <CustomerLoginPage
@@ -166,11 +335,18 @@ export default function App() {
         initialPlanId={launchSeed.planId}
         initialMode={launchSeed.mode}
         initialSubdomain={launchSeed.subdomain}
+        session={activeCustomerSession}
         plans={plans}
         offers={offers}
         onAuthenticated={(nextSession) => {
-          setSession(nextSession);
-          navigate(nextSession.role === 'owner' ? 'admin' : 'dashboard');
+          handleAuthenticatedCustomer(nextSession);
+          if (nextSession.role === 'owner') {
+            navigate('admin');
+          } else if (nextSession.role === 'customer') {
+            navigate(route === 'launch' ? 'launch' : 'portal');
+          } else {
+            navigate('dashboard');
+          }
         }}
         onOnboarded={handleOnboarded}
         onBackHome={() => navigate('home')}
@@ -179,7 +355,7 @@ export default function App() {
     );
   }
 
-  // Dedicated Admin Login
+  // Dedicated ShopCom Admin Login (/admin/login)
   if (route === 'admin_login') {
     return (
       <AdminLoginPage
@@ -193,17 +369,78 @@ export default function App() {
     );
   }
 
-  // Customer Dashboard (protected)
-  if (route === 'dashboard') {
-    if (!session || session.role !== 'client' || !session.clientId) {
+  // Customer Multi-Website Portal (/portal)
+  if (route === 'portal') {
+    if (!activeCustomerSession) {
       return (
         <CustomerLoginPage
           initialTab="login"
+          session={null}
           plans={plans}
           offers={offers}
           onAuthenticated={(nextSession) => {
-            setSession(nextSession);
-            navigate(nextSession.role === 'owner' ? 'admin' : 'dashboard');
+            handleAuthenticatedCustomer(nextSession);
+            navigate(nextSession.role === 'owner' ? 'admin' : 'portal');
+          }}
+          onOnboarded={handleOnboarded}
+          onBackHome={() => navigate('home')}
+          onGoAdminLogin={() => navigate('admin_login')}
+        />
+      );
+    }
+
+    return (
+      <CustomerPortalDashboard
+        session={activeCustomerSession}
+        plans={plans}
+        onBackHome={() => navigate('home')}
+        onCreateNewWebsite={() => {
+          setLaunchSeed({});
+          navigate('launch');
+        }}
+        onOpenStorefront={(slug) => navigate('storefront', slug)}
+        onOpenWebsiteAdmin={(storeSession) => {
+          setCustomerPortalSession(activeCustomerSession);
+          setSession(storeSession);
+          navigate('dashboard');
+        }}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
+  // Store-Level Admin Dashboard (/dashboard)
+  if (route === 'dashboard') {
+    if (!session || session.role !== 'client' || !session.clientId) {
+      if (activeCustomerSession) {
+        return (
+          <CustomerPortalDashboard
+            session={activeCustomerSession}
+            plans={plans}
+            onBackHome={() => navigate('home')}
+            onCreateNewWebsite={() => {
+              setLaunchSeed({});
+              navigate('launch');
+            }}
+            onOpenStorefront={(slug) => navigate('storefront', slug)}
+            onOpenWebsiteAdmin={(storeSession) => {
+              setCustomerPortalSession(activeCustomerSession);
+              setSession(storeSession);
+              navigate('dashboard');
+            }}
+            onSignOut={handleSignOut}
+          />
+        );
+      }
+      return (
+        <CustomerLoginPage
+          initialTab="login"
+          session={null}
+          plans={plans}
+          offers={offers}
+          onAuthenticated={(nextSession) => {
+            handleAuthenticatedCustomer(nextSession);
+            navigate(nextSession.role === 'owner' ? 'admin' : nextSession.role === 'customer' ? 'portal' : 'dashboard');
           }}
           onOnboarded={handleOnboarded}
           onBackHome={() => navigate('home')}
@@ -219,12 +456,13 @@ export default function App() {
         plans={plans}
         onOpenStorefront={(slug) => navigate('storefront', slug)}
         onBackToWebsite={() => navigate('home')}
+        onBackToPortal={activeCustomerSession ? handleBackToPortal : undefined}
         onSignOut={handleSignOut}
       />
     );
   }
 
-  // Owner Admin Console (protected)
+  // Owner Admin Console (/admin)
   if (route === 'admin') {
     if (!session || session.role !== 'owner') {
       return (
@@ -242,36 +480,67 @@ export default function App() {
     return (
       <OwnerDashboard
         token={session.token}
-        onBackToWebsite={() => navigate('home')}
+        onBackToWebsite={() => {
+          loadCatalog();
+          navigate('home');
+        }}
+        onPreviewTemplate={(slug) => navigate('template_preview', slug)}
         onSignOut={handleSignOut}
       />
     );
   }
 
   const landingNode = (
-    <LandingPage
-      plans={plans}
-      offers={offers}
-      settings={settings}
-      session={session}
-      onStartLaunch={handleStartLaunch}
-      onOpenStorefront={(slug) => navigate('storefront', slug)}
-      onGoCustomerLogin={() => navigate('customer_login')}
-      onGoAdminLogin={() => navigate('admin_login')}
-      onGoDashboard={() => navigate('dashboard')}
-      onGoAdmin={() => navigate('admin')}
-    />
+    <>
+      <LandingPage
+        products={products}
+        plans={plans}
+        offers={offers}
+        settings={settings}
+        session={session || activeCustomerSession}
+        onStartLaunch={handleStartLaunch}
+        onPreviewTemplate={(slug) => navigate('template_preview', slug)}
+        onGoCustomerLogin={() => navigate('customer_login')}
+        onGoAdminLogin={() => navigate('admin_login')}
+        onGoPortal={() => navigate(activeCustomerSession ? 'portal' : 'dashboard')}
+        onGoAdmin={() => navigate('admin')}
+      />
+      <EmailAuthModal
+        open={authModalOpen}
+        contextLabel={pendingLaunch?.label}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setPendingLaunch(null);
+        }}
+        onAuthenticated={(nextSession) => {
+          handleAuthenticatedCustomer(nextSession);
+          setAuthModalOpen(false);
+          if (pendingLaunch) {
+            setLaunchSeed(pendingLaunch);
+            setPendingLaunch(null);
+            navigate('launch');
+          } else {
+            navigate('portal');
+          }
+        }}
+      />
+    </>
   );
 
   // When signed in and viewing the website frontend, show a clean sidebar switcher
-  if (session) {
-    const isOwner = session.role === 'owner';
+  const sidebarSession = session || activeCustomerSession;
+  if (sidebarSession) {
+    const isOwner = sidebarSession.role === 'owner';
+    const isPortalUser = Boolean(activeCustomerSession) || sidebarSession.role === 'customer';
+    const destRoute: AppRoute = isOwner ? 'admin' : isPortalUser ? 'portal' : 'dashboard';
+    const destLabel = isOwner ? 'Admin Dashboard' : isPortalUser ? 'My Websites Dashboard' : 'Customer Dashboard';
+
     const sidebarBody = (
       <div className="flex h-full flex-col justify-between p-4">
         <div>
           <div className="border-b border-slate-200 px-2 pb-4">
             <p className="font-display text-base font-bold text-slate-900">ShopCom</p>
-            <p className="mt-0.5 truncate text-xs text-slate-500">{session.displayName}</p>
+            <p className="mt-0.5 truncate text-xs text-slate-500">{sidebarSession.displayName}</p>
             <p className="mt-0.5 text-[11px] font-medium text-blue-700">
               {isOwner ? 'Admin Account' : 'Customer Account'}
             </p>
@@ -289,18 +558,23 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => navigate(isOwner ? 'admin' : 'dashboard')}
+              onClick={() => {
+                if (!isOwner && isPortalUser && activeCustomerSession) {
+                  setSession(activeCustomerSession);
+                }
+                navigate(destRoute);
+              }}
               className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
             >
               {isOwner ? (
                 <>
                   <ShieldCheck className="h-4 w-4 shrink-0 text-slate-600" />
-                  Admin Dashboard
+                  {destLabel}
                 </>
               ) : (
                 <>
                   <LayoutDashboard className="h-4 w-4 shrink-0 text-slate-600" />
-                  Customer Dashboard
+                  {destLabel}
                 </>
               )}
             </button>
@@ -353,10 +627,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => navigate(isOwner ? 'admin' : 'dashboard')}
+              onClick={() => navigate(destRoute)}
               className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
             >
-              {isOwner ? 'Admin Dashboard' : 'Customer Dashboard'}
+              {destLabel}
             </button>
           </div>
           {landingNode}
