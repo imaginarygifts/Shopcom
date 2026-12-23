@@ -31,7 +31,7 @@ interface CatalogResponse {
 }
 
 interface ResolveHostResponse {
-  mode: 'platform' | 'tenant';
+  mode: 'platform' | 'tenant' | 'not_found';
   subdomain?: string;
   host?: string;
 }
@@ -92,6 +92,7 @@ export default function App() {
 
   // Real subdomain / custom domain detection (e.g. sellfix.shopcom.in)
   const [hostTenantSubdomain, setHostTenantSubdomain] = useState<string | null>(null);
+  const [hostNotFoundSubdomain, setHostNotFoundSubdomain] = useState<string | null>(null);
   const [hostChecked, setHostChecked] = useState(false);
 
   const [onboardedInfo, setOnboardedInfo] = useState<OnboardedInfo | null>(null);
@@ -104,7 +105,8 @@ export default function App() {
   const [session, setSession] = useState<SessionState | null>(null);
   const [customerPortalSession, setCustomerPortalSession] = useState<SessionState | null>(null);
 
-  const [launchSeed, setLaunchSeed] = useState<LaunchSeed>({});
+  const initialSubParam = new URLSearchParams(window.location.search).get('subdomain') || undefined;
+  const [launchSeed, setLaunchSeed] = useState<LaunchSeed>(initialSubParam ? { subdomain: initialSubParam } : {});
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [pendingLaunch, setPendingLaunch] = useState<LaunchSeed | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -157,6 +159,8 @@ export default function App() {
       .then((res) => {
         if (res.mode === 'tenant' && res.subdomain) {
           setHostTenantSubdomain(res.subdomain);
+        } else if (res.mode === 'not_found' && res.subdomain) {
+          setHostNotFoundSubdomain(res.subdomain);
         }
       })
       .catch(() => {
@@ -282,6 +286,41 @@ export default function App() {
           window.location.href = 'https://shopcom.in';
         }}
       />
+    );
+  }
+
+  // Unclaimed *.shopcom.in subdomain (e.g. sellfix.shopcom.in before onboarding completes)
+  if (hostNotFoundSubdomain) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-950 px-6 text-center text-white">
+        <div className="max-w-md space-y-5 rounded-3xl border border-slate-800 bg-slate-900 p-8 shadow-2xl">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600/20 text-blue-400">
+            <Globe className="h-6 w-6" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-display text-2xl font-bold">
+              {hostNotFoundSubdomain}.shopcom.in
+            </h1>
+            <p className="text-sm text-slate-300">
+              No store has been launched on this subdomain yet. Claim it now and launch your website in 2 minutes.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+            <a
+              href={`https://shopcom.in/launch?subdomain=${encodeURIComponent(hostNotFoundSubdomain)}`}
+              className="rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-blue-500"
+            >
+              Claim {hostNotFoundSubdomain}.shopcom.in
+            </a>
+            <a
+              href="https://shopcom.in"
+              className="rounded-xl border border-slate-700 px-5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+            >
+              Go to ShopCom Home
+            </a>
+          </div>
+        </div>
+      </div>
     );
   }
 

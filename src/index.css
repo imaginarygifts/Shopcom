@@ -25,3 +25,37 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes shopcomMarquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+.storefront-marquee-track {
+  display: inline-block;
+  white-space: nowrap;
+  padding-left: 100%;
+  animation: shopcomMarquee 18s linear infinite;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.ig-gradient {
+  background: linear-gradient(135deg, #feda75 0%, #fa7e1e 25%, #d62976 55%, #962fbf 78%, #4f5bd5 100%);
+}
+
+.light-carousel-heading {
+  background: linear-gradient(135deg, #271f1b 0%, #442736 52%, #b82962 100%);
+}
+

@@ -6,6 +6,7 @@ import {
   type RuntimeEnv,
 } from './server/sql.ts';
 import { handleApiRequest } from './server/api.ts';
+import { ensureD1Schema } from './server/d1-migrate.ts';
 
 export interface CloudflareAssetsBinding {
   fetch(request: Request): Promise<Response>;
@@ -23,6 +24,7 @@ export default {
 
     if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/media/')) {
       const db = createD1Adapter(env.DB);
+      await ensureD1Schema(db);
       const media = env.ASSETS ? createR2MediaStore(env.ASSETS) : undefined;
       return handleApiRequest(request, {
         db,
