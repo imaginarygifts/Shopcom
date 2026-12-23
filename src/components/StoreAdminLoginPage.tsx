@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Globe, Lock, Store } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Globe } from 'lucide-react';
 import type { SessionState } from '../types';
 import { apiFetch } from '../lib/api';
 
@@ -43,6 +43,7 @@ export const StoreAdminLoginPage: React.FC<StoreAdminLoginPageProps> = ({
   const [customDomain, setCustomDomain] = useState<string | null>(null);
   const [identifier, setIdentifier] = useState(prefillEmail || '');
   const [password, setPassword] = useState('');
+  const [showIdentifier, setShowIdentifier] = useState(Boolean(prefillEmail));
   const [loadingSite, setLoadingSite] = useState(true);
   const [siteError, setSiteError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -70,131 +71,153 @@ export const StoreAdminLoginPage: React.FC<StoreAdminLoginPageProps> = ({
     try {
       const session = await apiFetch<SessionState>('/api/auth/store-admin-login', {
         method: 'POST',
-        body: JSON.stringify({ subdomain, identifier, password }),
+        body: JSON.stringify({
+          subdomain,
+          identifier: showIdentifier && identifier.trim() ? identifier.trim() : undefined,
+          password,
+        }),
       });
       onAuthenticated(session);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid admin credentials.');
+      setError(err instanceof Error ? err.message : 'Invalid admin password.');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-6">
-          <button
-            type="button"
-            onClick={onBackHome}
-            className="inline-flex items-center gap-2 font-display text-sm font-bold text-slate-900 hover:text-blue-700 cursor-pointer whitespace-nowrap"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            ShopCom
-          </button>
-          <div className="flex items-center gap-3">
-            <span className="hidden sm:inline-flex items-center gap-1.5 font-mono text-xs text-slate-500">
-              <Globe className="h-3.5 w-3.5" />
-              {subdomain}.shopcom.in{customDomain ? ` · ${customDomain}` : ''}
-            </span>
-            <button
-              type="button"
-              onClick={() => onOpenStorefront(subdomain)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-            >
-              View Storefront
-            </button>
-          </div>
-        </div>
-      </header>
+    <div
+      className="min-h-screen flex flex-col items-center justify-center px-4 py-10 relative"
+      style={{
+        background: 'linear-gradient(135deg, #0f2027, #203a43, #2c5364)',
+      }}
+    >
+      {/* Top minimal navigation */}
+      <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-5 py-4">
+        <button
+          type="button"
+          onClick={onBackHome}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/30 px-3 py-1.5 text-xs font-medium text-white/85 hover:bg-black/50 hover:text-white cursor-pointer whitespace-nowrap"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Store
+        </button>
 
-      <main className="mx-auto flex w-full max-w-md flex-1 items-center px-6 py-12">
-        <div className="w-full rounded-2xl border border-slate-200 bg-white p-8">
-          <div className="flex items-center gap-3">
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={`${businessName} logo`}
-                referrerPolicy="no-referrer"
-                className="h-12 w-12 rounded-xl border border-slate-200 object-contain bg-white p-1 shrink-0"
+        <button
+          type="button"
+          onClick={() => onOpenStorefront(subdomain)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/30 px-3 py-1.5 text-xs font-mono text-white/80 hover:bg-black/50 hover:text-white cursor-pointer whitespace-nowrap"
+        >
+          <Globe className="h-3.5 w-3.5" />
+          {subdomain}.shopcom.in
+        </button>
+      </div>
+
+      {/* Exact imaginarygifts/website admin/login.html glass box */}
+      <div
+        className="w-full max-w-[390px] rounded-[14px] border border-white/[0.08] px-6 py-7"
+        style={{
+          background: 'rgba(0, 0, 0, 0.72)',
+          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.45)',
+        }}
+      >
+        <div className="flex flex-col items-center text-center mb-4">
+          {logoUrl && (
+            <img
+              src={logoUrl}
+              alt={`${businessName} logo`}
+              referrerPolicy="no-referrer"
+              className="mb-3 h-12 w-12 rounded-xl border border-white/15 bg-white object-contain p-1"
+            />
+          )}
+          <h1 className="text-[22px] font-bold text-white leading-tight">
+            Admin Login
+          </h1>
+          <p className="mt-1.5 text-[13px] leading-[1.45] text-white/70">
+            Sign in to <span className="text-white font-semibold">{businessName}</span>
+            {customDomain ? ` (${customDomain})` : ` (${subdomain}.shopcom.in)`} with the admin password you created.
+          </p>
+        </div>
+
+        {justOnboarded && (
+          <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-emerald-400/30 bg-emerald-500/15 px-3 py-2.5 text-xs text-emerald-100">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <div>
+              <p className="font-semibold">Website created successfully!</p>
+              <p className="mt-0.5 text-emerald-100/80">
+                Enter your Admin Password below to open your store admin panel.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {loadingSite && (
+          <p className="mb-3 text-center text-xs text-white/60">Loading store details...</p>
+        )}
+
+        {siteError && !loadingSite && (
+          <p role="alert" className="mb-3 text-center text-[13.5px] text-[#ff6b6b]">
+            {siteError}
+          </p>
+        )}
+
+        {!siteError && (
+          <form onSubmit={handleSubmit} className="space-y-3" noValidate>
+            {showIdentifier && (
+              <input
+                type="text"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="Email or Username (optional)"
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                className="w-full rounded-lg border border-white/[0.14] bg-white/[0.96] px-3 py-[13px] text-[15px] text-[#111] outline-none focus:border-[#00c6ff]"
               />
-            ) : (
-              <div className="inline-flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-blue-700 shrink-0">
-                <Store className="h-6 w-6" />
-              </div>
             )}
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-blue-700">Website Admin Login</p>
-              <h1 className="truncate font-display text-xl font-bold text-slate-900">{businessName}</h1>
-            </div>
-          </div>
 
-          {justOnboarded && (
-            <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs text-emerald-900">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-              <div>
-                <p className="font-semibold">Website created successfully!</p>
-                <p className="mt-0.5 text-emerald-800">
-                  Sign in below with your Admin Secured Key to manage your logo, settings, APIs, products, and homepage.
-                </p>
-              </div>
-            </div>
-          )}
+            <input
+              type="password"
+              required
+              autoFocus
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Admin Password"
+              autoComplete="current-password"
+              className="w-full rounded-lg border border-white/[0.14] bg-white/[0.96] px-3 py-[13px] text-[15px] text-[#111] outline-none focus:border-[#00c6ff]"
+            />
 
-          {loadingSite && <p className="mt-5 text-xs text-slate-500">Loading store details...</p>}
+            <button
+              type="submit"
+              disabled={busy || !password}
+              className="w-full rounded-lg py-[13px] text-[15px] font-bold text-white cursor-pointer transition-transform active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-65"
+              style={{
+                background: 'linear-gradient(to right, #0072ff, #00c6ff)',
+              }}
+            >
+              {busy ? 'Signing in...' : 'Login'}
+            </button>
 
-          {siteError && !loadingSite && (
-            <div className="mt-5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-              {siteError}
-            </div>
-          )}
-
-          {error && (
-            <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
-              {error}
-            </div>
-          )}
-
-          {!siteError && (
-            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700">Business Email or WhatsApp Number</label>
-                <input
-                  type="text"
-                  required
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="owner@yourbrand.in"
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-700 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700">Admin Secured Key (Password)</label>
-                <div className="relative mt-1">
-                  <Lock className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your secured key"
-                    className="w-full rounded-lg border border-slate-300 py-2.5 pl-9 pr-3 text-sm focus:border-blue-700 focus:outline-none"
-                  />
-                </div>
-              </div>
-
+            <div className="pt-1 text-center">
               <button
-                type="submit"
-                disabled={busy}
-                className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+                type="button"
+                onClick={() => setShowIdentifier((v) => !v)}
+                className="text-xs text-white/60 hover:text-white underline-offset-2 hover:underline cursor-pointer"
               >
-                {busy ? 'Opening Admin Panel...' : 'Sign In to Website Admin'}
+                {showIdentifier ? 'Sign in with password only' : 'Use email or username too'}
               </button>
-            </form>
-          )}
-        </div>
-      </main>
+            </div>
+          </form>
+        )}
+
+        <p
+          role="alert"
+          aria-live="polite"
+          className="mt-3 min-h-[18px] text-center text-[13.5px] leading-[1.4] text-[#ff6b6b]"
+        >
+          {error}
+        </p>
+      </div>
     </div>
   );
 };

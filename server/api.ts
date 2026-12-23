@@ -1140,31 +1140,41 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       return json({ token, role: 'client', clientId: client.id, displayName: client.business_name, phone: client.phone });
     }
 
-    // Store-scoped Admin Login (/site/:subdomain/admin/login)
+    // Store-scoped Admin Login (/admin/ on tenant subdomain or /site/:subdomain/admin/login)
     if (method === 'POST' && pathname === '/api/auth/store-admin-login') {
       const body = await readJson<{ subdomain?: string; identifier?: string; password?: string }>(request);
       const slug = cleanSubdomain(String(body.subdomain || ''));
       const identifier = String(body.identifier || '').trim().toLowerCase();
       const password = String(body.password || '');
-      if (!slug || !identifier || !password) {
-        return json({ error: 'Enter your store email/phone and Admin Secured Key.' }, 400);
+      if (!slug || !password) {
+        return json({ error: 'Enter your Admin Password to sign in.' }, 400);
       }
-      const phone = normalizePhone(identifier);
-      const client = await db.get<{
-        id: string;
-        business_name: string;
-        phone: string;
-        subdomain: string;
-        password_hash: string;
-      }>(
-        'SELECT id, business_name, phone, subdomain, password_hash FROM clients WHERE subdomain = ? AND (lower(email) = ? OR lower(username) = ? OR phone = ?)',
-        slug,
-        identifier,
-        identifier,
-        phone
-      );
+      const client = identifier
+        ? await db.get<{
+            id: string;
+            business_name: string;
+            phone: string;
+            subdomain: string;
+            password_hash: string;
+          }>(
+            'SELECT id, business_name, phone, subdomain, password_hash FROM clients WHERE subdomain = ? AND (lower(email) = ? OR lower(username) = ? OR phone = ?)',
+            slug,
+            identifier,
+            identifier,
+            normalizePhone(identifier)
+          )
+        : await db.get<{
+            id: string;
+            business_name: string;
+            phone: string;
+            subdomain: string;
+            password_hash: string;
+          }>(
+            'SELECT id, business_name, phone, subdomain, password_hash FROM clients WHERE subdomain = ?',
+            slug
+          );
       if (!client || !(await verifyPassword(password, client.password_hash))) {
-        return json({ error: 'Invalid admin credentials for this store.' }, 401);
+        return json({ error: 'Invalid admin password or credentials for this store.' }, 401);
       }
       const token = await createSessionToken(
         { sub: client.id, role: 'client', clientId: client.id, displayName: client.business_name, phone: client.phone },

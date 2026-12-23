@@ -60,21 +60,31 @@ function parsePath(pathname: string): {
   route: AppRoute;
   storeSubdomain?: string;
   templateSlug?: string;
+  adminSubPage?: string;
 } {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const templateMatch = clean.match(/^\/template\/([a-z0-9-]+)$/i);
   if (templateMatch) {
     return { route: 'template_preview', templateSlug: templateMatch[1].toLowerCase() };
   }
-  const storeAdminMatch = clean.match(/^\/site\/([a-z0-9-]+)\/admin\/login$/i);
-  if (storeAdminMatch) {
-    return { route: 'store_admin_login', storeSubdomain: storeAdminMatch[1].toLowerCase() };
+  const storeAdminSubMatch = clean.match(/^\/site\/([a-z0-9-]+)\/admin(?:\/([a-z0-9-]+))?$/i);
+  if (storeAdminSubMatch) {
+    const sub = storeAdminSubMatch[1].toLowerCase();
+    const page = (storeAdminSubMatch[2] || '').toLowerCase();
+    if (!page || page === 'login') {
+      return { route: 'store_admin_login', storeSubdomain: sub };
+    }
+    return { route: 'dashboard', storeSubdomain: sub, adminSubPage: page };
   }
   const storeMatch = clean.match(/^\/site\/([a-z0-9-]+)$/i);
   if (storeMatch) {
     return { route: 'storefront', storeSubdomain: storeMatch[1].toLowerCase() };
   }
   if (clean === '/admin/login') return { route: 'admin_login' };
+  const adminPageMatch = clean.match(/^\/admin\/([a-z0-9-]+)$/i);
+  if (adminPageMatch) {
+    return { route: 'admin', adminSubPage: adminPageMatch[1].toLowerCase() };
+  }
   if (clean === '/admin') return { route: 'admin' };
   if (clean === '/portal') return { route: 'portal' };
   if (clean === '/dashboard') return { route: 'dashboard' };
@@ -89,6 +99,7 @@ export default function App() {
   const [storeSubdomain, setStoreSubdomain] = useState<string>(initialParsed.storeSubdomain || '');
   const [previewTemplateSlug, setPreviewTemplateSlug] = useState<string>(initialParsed.templateSlug || '');
   const [returnRouteFromPreview, setReturnRouteFromPreview] = useState<AppRoute>('home');
+  const [storeAdminPage, setStoreAdminPage] = useState<string>(initialParsed.adminSubPage || 'dashboard');
 
   // Real subdomain / custom domain detection (e.g. sellfix.shopcom.in)
   const [hostTenantSubdomain, setHostTenantSubdomain] = useState<string | null>(null);
@@ -126,11 +137,14 @@ export default function App() {
       } else if (next === 'store_admin_login') {
         const slug = (param || storeSubdomain).toLowerCase();
         setStoreSubdomain(slug);
-        targetPath = `/site/${slug}/admin/login`;
+        targetPath = hostTenantSubdomain ? '/admin/' : `/site/${slug}/admin/login`;
       } else if (next === 'storefront') {
         const slug = (param || storeSubdomain).toLowerCase();
         setStoreSubdomain(slug);
-        targetPath = `/site/${slug}`;
+        targetPath = hostTenantSubdomain ? '/' : `/site/${slug}`;
+      } else if (next === 'dashboard' && hostTenantSubdomain) {
+        targetPath = `/admin/${param || storeAdminPage || 'dashboard'}`;
+        if (param) setStoreAdminPage(param);
       } else {
         targetPath = ROUTE_TO_PATH[next];
       }
@@ -139,7 +153,7 @@ export default function App() {
       }
       window.scrollTo({ top: 0, behavior: 'auto' });
     },
-    [previewTemplateSlug, route, storeSubdomain]
+    [hostTenantSubdomain, previewTemplateSlug, route, storeAdminPage, storeSubdomain]
   );
 
   useEffect(() => {
@@ -148,6 +162,7 @@ export default function App() {
       setRoute(parsed.route);
       if (parsed.storeSubdomain) setStoreSubdomain(parsed.storeSubdomain);
       if (parsed.templateSlug) setPreviewTemplateSlug(parsed.templateSlug);
+      if (parsed.adminSubPage) setStoreAdminPage(parsed.adminSubPage);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -247,7 +262,38 @@ export default function App() {
 
   // Real subdomain (e.g. sellfix.shopcom.in) or verified custom domain
   if (hostTenantSubdomain) {
-    if (route === 'store_admin_login') {
+    const isTenantAdminRoute =
+      route === 'store_admin_login' ||
+      route === 'admin_login' ||
+      route === 'admin' ||
+      route === 'dashboard';
+
+    if (isTenantAdminRoute) {
+      if (session?.role === 'client' && session.clientId) {
+        return (
+          <ClientDashboard
+            token={session.token}
+            clientId={session.clientId}
+            plans={plans}
+            initialPage={storeAdminPage || 'dashboard'}
+            onPageChange={(nextPage) => {
+              setStoreAdminPage(nextPage);
+              const nextPath = `/admin/${nextPage}`;
+              if (window.location.pathname !== nextPath) {
+                window.history.pushState({}, '', nextPath);
+              }
+            }}
+            onOpenStorefront={() => navigate('home')}
+            onBackToWebsite={() => navigate('home')}
+            onSignOut={() => {
+              setSession(null);
+              setStoreAdminPage('dashboard');
+              navigate('store_admin_login', hostTenantSubdomain);
+            }}
+          />
+        );
+      }
+
       const isFresh = onboardedInfo?.subdomain === hostTenantSubdomain;
       return (
         <StoreAdminLoginPage
@@ -259,29 +305,27 @@ export default function App() {
           onAuthenticated={(nextSession) => {
             setSession(nextSession);
             setOnboardedInfo(null);
-            navigate('dashboard');
+            const target = storeAdminPage || 'dashboard';
+            setRoute('dashboard');
+            setStoreAdminPage(target);
+            const nextPath = `/admin/${target}`;
+            if (window.location.pathname !== nextPath) {
+              window.history.pushState({}, '', nextPath);
+            }
           }}
           onOpenStorefront={() => navigate('home')}
           onBackHome={() => navigate('home')}
         />
       );
     }
-    if (route === 'dashboard' && session?.role === 'client' && session.clientId) {
-      return (
-        <ClientDashboard
-          token={session.token}
-          clientId={session.clientId}
-          plans={plans}
-          onOpenStorefront={() => navigate('home')}
-          onBackToWebsite={() => navigate('home')}
-          onSignOut={handleSignOut}
-        />
-      );
-    }
+
     return (
       <EcommerceStorefront
         subdomain={hostTenantSubdomain}
-        onGoAdminLogin={() => navigate('store_admin_login', hostTenantSubdomain)}
+        onGoAdminLogin={() => {
+          setStoreAdminPage('dashboard');
+          navigate('store_admin_login', hostTenantSubdomain);
+        }}
         onBackShopCom={() => {
           window.location.href = 'https://shopcom.in';
         }}
@@ -493,6 +537,8 @@ export default function App() {
         token={session.token}
         clientId={session.clientId}
         plans={plans}
+        initialPage={storeAdminPage || 'dashboard'}
+        onPageChange={(nextPage) => setStoreAdminPage(nextPage)}
         onOpenStorefront={(slug) => navigate('storefront', slug)}
         onBackToWebsite={() => navigate('home')}
         onBackToPortal={activeCustomerSession ? handleBackToPortal : undefined}
